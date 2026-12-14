@@ -14,7 +14,7 @@
 <body>
     <header class="vt-header">
         <h1>VENUS TANKS</h1>
-        <p>Ricochet tank battles on the surface of Venus.</p>
+        <p>Ricochet tank battles on Venus. Solo, co-op, versus and online.</p>
     </header>
 
     <section class="vt-section">
@@ -33,7 +33,10 @@
     <script src="tanks.js"></script>
     <script>
         VenusTanks.create(document.getElementById('vt-canvas'), {
-            overlay: document.getElementById('vt-overlay')
+            overlay: document.getElementById('vt-overlay'),
+            // Global leaderboard (Supabase). Leave empty to keep scores in the browser only.
+            // Setup: docs/venus-tanks-leaderboard.sql
+            leaderboard: { url: '', key: '' }
         });
 
         const intel = document.getElementById('vt-intel');

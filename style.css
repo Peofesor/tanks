@@ -222,6 +222,144 @@ body {
 }
 
 
+.vt-overlay {
+    overflow: auto;
+}
+
+.vt-panel {
+    max-height: calc(100% - 24px);
+    overflow: auto;
+}
+
+.vt-btns.vt-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(180px, 1fr));
+}
+
+.vt-notice {
+    margin: 8px 0;
+    color: #ffb703;
+    font-size: 14px;
+}
+
+.vt-error {
+    margin: 8px 0;
+    color: #ff6b6b;
+    font-size: 13px;
+}
+
+.vt-code {
+    font-size: 46px;
+    font-weight: 800;
+    letter-spacing: 10px;
+    color: #ffb703;
+    margin: 6px 0;
+}
+
+.vt-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin: 12px 0;
+    text-align: left;
+}
+
+.vt-controls .vt-keys {
+    justify-content: flex-start;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.vt-submit {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    margin: 14px 0;
+}
+
+.vt-submit input {
+    font-family: "Montserrat", sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    padding: 10px 14px;
+    width: 200px;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    outline: none;
+    text-transform: none;
+}
+
+.vt-submit input[data-field="code"] {
+    text-transform: uppercase;
+    letter-spacing: 6px;
+    text-align: center;
+    width: 150px;
+}
+
+.vt-submit button {
+    font-family: "Montserrat", sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    color: #fff;
+    background: #f44336;
+    border: 1px solid #f44336;
+    padding: 10px 20px;
+    cursor: pointer;
+}
+
+.vt-tabs {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    margin: 10px 0;
+}
+
+.vt-tabs button {
+    font-family: "Montserrat", sans-serif;
+    font-weight: 700;
+    color: #fff;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    padding: 6px 18px;
+    cursor: pointer;
+}
+
+.vt-tabs button.vt-active {
+    background: #ffb703;
+    border-color: #ffb703;
+    color: #2a120a;
+}
+
+.vt-board {
+    margin: 10px auto;
+    border-collapse: collapse;
+    font-size: 13px;
+    min-width: 320px;
+}
+
+.vt-board th,
+.vt-board td {
+    padding: 4px 12px;
+    text-align: left;
+}
+
+.vt-board th {
+    color: #ffd9b0;
+    font-weight: 600;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.vt-board td:nth-child(3) {
+    font-weight: 700;
+    color: #ffb703;
+}
+
+.vt-board tr.vt-me td {
+    background: rgba(255, 183, 3, 0.2);
+}
+
 @media(max-width: 768px) {
     .vt-panel {
         padding: 16px;
