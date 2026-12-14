@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Venus Tanks</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <header class="vt-header">
+        <h1>VENUS TANKS</h1>
+        <p>Ricochet tank battles on the surface of Venus.</p>
+    </header>
+
+    <section class="vt-section">
+        <div class="vt-wrap">
+            <canvas id="vt-canvas"></canvas>
+            <div class="vt-overlay" id="vt-overlay"></div>
+        </div>
+        <p class="vt-mobile-note">Venus Tanks needs a keyboard and a mouse.</p>
+
+        <div class="vt-intel">
+            <h3>Enemy intel</h3>
+            <div class="vt-intel-grid" id="vt-intel"></div>
+        </div>
+    </section>
+
+    <script src="tanks.js"></script>
+    <script>
+        VenusTanks.create(document.getElementById('vt-canvas'), {
+            overlay: document.getElementById('vt-overlay')
+        });
+
+        const intel = document.getElementById('vt-intel');
+        VenusTanks.ENEMY_KEYS.forEach(key => {
+            const t = VenusTanks.TYPES[key];
+            const card = document.createElement('div');
+            card.className = 'vt-intel-card';
+            const icon = document.createElement('canvas');
+            VenusTanks.drawIcon(icon, key, 56);
+            const info = document.createElement('div');
+            const name = document.createElement('strong');
+            name.textContent = t.name;
+            const desc = document.createElement('p');
+            desc.textContent = t.desc;
+            info.append(name, desc);
+            card.append(icon, info);
+            intel.appendChild(card);
+        });
+    </script>
+</body>
+
+</html>
