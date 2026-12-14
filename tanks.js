@@ -921,7 +921,7 @@
     let role = 'local';                     // local | host | guest
     let mission = 1, lives = 3, score = 0, state = 'menu', stateT = 0, time = 0;
     let spawns = [], killedSpawns = new Set(), levelId = 0, gridVer = 0, sentGridVer = -1;
-    let shake = 0, bonusLife = false, lastGain = 0, attempts = 0, missionTime = 0;
+    let shake = 0, lastGain = 0, attempts = 0, missionTime = 0;
     let stats = { kills: {}, from: 1, runTime: 0 };
     let vs = { round: 1, wins: [0, 0], roundWinner: -1, order: 0, endT: 0 };
     let running = true, visible = true, rafId = 0, nextTankId = 1, prevState = 'play';
@@ -1839,8 +1839,6 @@
           if (!demo) {
             lastGain = 200 + mission * 50 + (attempts === 0 ? 500 : 0) + Math.max(0, Math.round((90 - missionTime) * 5));
             score += lastGain;
-            bonusLife = mission % 5 === 0;
-            if (bonusLife) lives++;
             emit('j', 1);
           }
           setState('clear');
@@ -1897,7 +1895,7 @@
     function snapshot() {
       const s = {
         t: 's', lv: levelId, m: mission, mode, st: state, stT: r3(stateT), l: lives, sc: score,
-        bl: bonusLife ? 1 : 0, g2: lastGain, vs: [vs.round, vs.wins[0], vs.wins[1], vs.roundWinner],
+        g2: lastGain, vs: [vs.round, vs.wins[0], vs.wins[1], vs.roundWinner],
         k: tanks.map(t => [t.id, TYPE_INDEX[t.type], t.team, r1(t.x), r1(t.y), r3(t.body), r3(t.turret), t.alive ? 1 : 0,
           r3(t.cloak), t.bulletsOut, t.minesOut, t.pid === undefined ? -1 : t.pid]),
         b: bullets.map(b => [r1(b.x), r1(b.y), r1(b.vx), r1(b.vy), b.rocket ? 1 : 0, b.team]),
@@ -1946,7 +1944,6 @@
       mission = s.m;
       lives = s.l;
       score = s.sc;
-      bonusLife = !!s.bl;
       lastGain = s.g2;
       vs.round = s.vs[0]; vs.wins = [s.vs[1], s.vs[2]]; vs.roundWinner = s.vs[3];
       if (s.g) {
@@ -2370,7 +2367,7 @@
         }
       } else if (state === 'clear') {
         title = 'MISSION CLEAR';
-        sub = demo ? null : `+${fmt(lastGain)} points${bonusLife ? '  ·  Bonus life!' : ''}`;
+        sub = demo ? null : `+${fmt(lastGain)} points`;
       } else if (state === 'dead') {
         title = demo ? 'ROVER DOWN' : mode === 'coop' ? 'MISSION FAILED' : 'TANK DESTROYED';
         sub = demo ? null : (lives > 0 ? `${lives} ${lives === 1 ? 'life' : 'lives'} left` : 'No lives left');
