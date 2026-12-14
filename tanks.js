@@ -1749,8 +1749,8 @@
 
     function resetInputs() {
       for (const i of inputs) Object.assign(i, { up: false, down: false, left: false, right: false, turnL: false, turnR: false, fire: false, mine: false, padX: 0, padY: 0, padAim: null });
-      inputs[0].aimMode = 'mouse';
-      inputs[1].aimMode = role === 'local' ? 'angle' : 'mouse';
+      inputs[0].aimMode = touchMode ? 'angle' : 'mouse';
+      inputs[1].aimMode = role === 'local' || touchMode ? 'angle' : 'mouse';
     }
 
     function startCampaign(m, from) {
@@ -2316,7 +2316,7 @@
         for (let i = 0; i < Math.min(lives, 5); i++) drawTank(ctx, W / 2 + 80 + i * 26, 21, 0, 0, TYPES.player, 1, 0, 0.55);
         if (lives > 5) text(`+${lives - 5}`, W / 2 + 80 + 5 * 26, 21, 12, 'left');
         const left = tanks.filter(t => t.alive && t.team === 1);
-        let x = W - 18;
+        let x = W - (touchMode ? 64 : 18);   // leave room for the pause button on touch screens
         for (let i = left.length - 1; i >= 0; i--) {
           ctx.beginPath();
           ctx.arc(x - 6, 21, 7, 0, TAU);
@@ -2352,7 +2352,8 @@
         ax += 230;
       }
       const net = role === 'host' ? 'ONLINE · HOST   ·   ' : role === 'guest' ? 'ONLINE · GUEST   ·   ' : '';
-      text(`${net}P / ESC pause   ·   M sound ${Sfx.muted ? 'off' : 'on'}`, W - 18, H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
+      const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}P / ESC pause   ·   M sound ${Sfx.muted ? 'off' : 'on'}`;
+      if (hint) text(hint, W - 18, H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
     }
 
     function drawBanner() {
@@ -2485,6 +2486,15 @@
             <div class="vt-tabs">${['solo', 'coop'].map(m => `<button data-act="board-${m}" class="${ui.boardMode === m ? 'vt-active' : ''}">${m === 'solo' ? 'Solo' : 'Co-op'}</button>`).join('')}</div>
             ${boardHtml()}<div class="vt-btns">${btn('back', 'Back')}</div>`;
         default:
+          if (touchMode) {
+            return `<h2>VENUS TANKS</h2>${notice}
+              <div class="vt-btns vt-grid">
+                ${btn('solo', 'Solo')}${cp > 1 ? btn('solo-continue', `Solo · Mission ${cp}`) : ''}
+                ${btn('view-online', 'Online')}${btn('view-board', 'Leaderboard')}
+                ${fsButton()}
+              </div>
+              <p class="vt-small">Left thumb drives · right thumb aims, let go to fire · MINE button lays a mine</p>`;
+          }
           return `<h2>VENUS TANKS</h2><p class="vt-sub">Ricochet tank battles on the surface of Venus</p>${notice}
             <div class="vt-btns vt-grid">
               ${btn('solo', 'Solo')}${cp > 1 ? btn('solo-continue', `Solo · Mission ${cp}`) : ''}
@@ -2506,7 +2516,7 @@
           return `<h2>FRIEND CONNECTED</h2><p class="vt-sub">You are Player 1, your friend is Player 2. Pick a mode:</p>
             <div class="vt-btns">${btn('lobby-coop', 'Co-op · Mission 1')}${(save.coopCheckpoint || 1) > 1 ? btn('lobby-coop-continue', `Co-op · Mission ${save.coopCheckpoint}`) : ''}${btn('lobby-vs', 'Versus')}${btn('leave', 'Leave')}</div>`;
         case 'paused':
-          return `<h2>PAUSED</h2><div class="vt-btns">${btn('resume', 'Resume')}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}</div>`;
+          return `<h2>PAUSED</h2><div class="vt-btns">${btn('resume', 'Resume')}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
         case 'over': {
           let submit = '';
           if (!guest && score > 0) {
@@ -2542,7 +2552,160 @@
       overlay.classList.toggle('vt-hidden', !html);
       canvas.classList.toggle('vt-playing', !html);
       const field = overlay.querySelector('input[data-field]');
-      if (field && (state === 'over' || ui.view === 'join')) field.focus();
+      if (field && !touchMode && (state === 'over' || ui.view === 'join')) field.focus();
+      syncTouchUI();
+    }
+
+    // ---------------- touch controls & fullscreen ----------------
+    // Twin-stick layout: a floating stick for whichever half of the screen a
+    // thumb lands on. Left drives, right aims; letting go of the right stick fires.
+    const wrap = canvas.parentElement;
+    let touchMode = !demo && !!overlay && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    let touchUI = null, rotateHint = null, nativeFs = false;
+    const STICK_R = 50;                 // CSS pixels a thumb can travel from the stick centre
+    const touchPointers = new Map();    // pointerId -> { kind, ox, oy, t0, moved }
+
+    function buildTouchUI() {
+      if (touchUI || demo || !overlay || !wrap) return;
+      touchUI = document.createElement('div');
+      touchUI.className = 'vt-touch';
+      touchUI.innerHTML = `
+        <div class="vt-stick vt-stick-move"><div class="vt-knob"></div></div>
+        <div class="vt-stick vt-stick-aim"><div class="vt-knob"></div></div>
+        <button class="vt-tbtn vt-tbtn-mine" type="button" aria-label="Lay mine">MINE</button>
+        <button class="vt-tbtn vt-tbtn-pause" type="button" aria-label="Pause">II</button>`;
+      wrap.insertBefore(touchUI, overlay);
+      rotateHint = document.createElement('div');
+      rotateHint.className = 'vt-rotate';
+      rotateHint.innerHTML = '<div><div class="vt-rotate-icon">⟳</div>Turn your phone sideways</div>';
+      wrap.appendChild(rotateHint);
+
+      const btnDown = (sel, fn) => touchUI.querySelector(sel).addEventListener('pointerdown', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        Sfx.unlock();
+        fn();
+      });
+      btnDown('.vt-tbtn-mine', () => { if (state === 'play') pressMine(localPid()); });
+      btnDown('.vt-tbtn-pause', () => togglePause());
+
+      touchUI.addEventListener('pointerdown', onTouchDown);
+      touchUI.addEventListener('pointermove', onTouchMove);
+      touchUI.addEventListener('pointerup', onTouchUp);
+      touchUI.addEventListener('pointercancel', onTouchUp);
+      resetSticks();
+    }
+
+    function stickEl(kind) { return touchUI.querySelector(kind === 'move' ? '.vt-stick-move' : '.vt-stick-aim'); }
+
+    function placeStick(kind, x, y, active) {
+      const el = stickEl(kind);
+      el.style.left = x + 'px';
+      el.style.top = y + 'px';
+      el.classList.toggle('vt-active', active);
+      el.firstElementChild.style.transform = 'translate(0px, 0px)';
+    }
+
+    function resetSticks() {
+      if (!touchUI) return;
+      const r = touchUI.getBoundingClientRect();
+      const h = r.height || 300, w = r.width || 450;
+      const y = h - Math.min(110, h * 0.3);
+      if (![...touchPointers.values()].some(p => p.kind === 'move')) placeStick('move', Math.min(110, w * 0.16), y, false);
+      if (![...touchPointers.values()].some(p => p.kind === 'aim')) placeStick('aim', w - Math.min(110, w * 0.16), y, false);
+    }
+
+    function onTouchDown(e) {
+      if (e.pointerType === 'mouse') return;
+      e.preventDefault();
+      Sfx.unlock();
+      const r = touchUI.getBoundingClientRect();
+      const kind = e.clientX - r.left < r.width / 2 ? 'move' : 'aim';
+      if ([...touchPointers.values()].some(p => p.kind === kind)) return;
+      try { touchUI.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      touchPointers.set(e.pointerId, { kind, ox: e.clientX, oy: e.clientY, t0: performance.now(), moved: false });
+      placeStick(kind, e.clientX - r.left, e.clientY - r.top, true);
+    }
+
+    function onTouchMove(e) {
+      const p = touchPointers.get(e.pointerId);
+      if (!p) return;
+      e.preventDefault();
+      let dx = e.clientX - p.ox, dy = e.clientY - p.oy;
+      const d = hypot(dx, dy);
+      if (d > STICK_R) { dx *= STICK_R / d; dy *= STICK_R / d; }
+      stickEl(p.kind).firstElementChild.style.transform = `translate(${dx}px, ${dy}px)`;
+      const inp = inputs[localPid()];
+      if (p.kind === 'move') {
+        const m = Math.min(d, STICK_R) / STICK_R;
+        inp.padX = m < 0.2 ? 0 : dx / STICK_R;
+        inp.padY = m < 0.2 ? 0 : dy / STICK_R;
+      } else if (d > 12) {
+        p.moved = true;
+        inp.padAim = Math.atan2(dy, dx);
+        inp.aimMode = 'angle';
+      }
+    }
+
+    function onTouchUp(e) {
+      const p = touchPointers.get(e.pointerId);
+      if (!p) return;
+      touchPointers.delete(e.pointerId);
+      const inp = inputs[localPid()];
+      if (p.kind === 'move') {
+        inp.padX = inp.padY = 0;
+      } else {
+        inp.padAim = null;
+        // fire when the aim stick is released after aiming, or on a quick tap
+        if (state === 'play' && (p.moved || performance.now() - p.t0 < 300)) pressFire(localPid());
+        if (state === 'intro' && role !== 'guest' && !p.moved) setState('play');
+      }
+      resetSticks();
+    }
+
+    function syncTouchUI() {
+      if (touchMode) buildTouchUI();
+      if (!touchUI) return;
+      const show = touchMode && engaged();
+      touchUI.classList.toggle('vt-show', show);
+      if (!show) {
+        touchPointers.clear();
+        const inp = inputs[localPid()];
+        inp.padX = inp.padY = 0;
+        inp.padAim = null;
+      }
+      resetSticks();
+    }
+
+    function setTouchMode(on) {
+      if (on === touchMode || demo || !overlay) return;
+      touchMode = on;
+      if (on) inputs[localPid()].aimMode = 'angle';
+      updateOverlay();
+    }
+
+    const isFullscreen = () => !!wrap && wrap.classList.contains('vt-fs');
+    function fsButton() { return btn('fullscreen', isFullscreen() ? 'Exit fullscreen' : 'Play fullscreen'); }
+
+    function setFullscreen(onFs) {
+      if (!wrap) return;
+      wrap.classList.toggle('vt-fs', onFs);
+      document.documentElement.classList.toggle('vt-noscroll', onFs);
+      if (onFs) {
+        const req = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+        if (req) {
+          Promise.resolve(req.call(wrap)).then(() => {
+            nativeFs = true;
+            if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => { /* not supported */ });
+          }).catch(() => { /* e.g. iPhone: CSS fullscreen only */ });
+        }
+      } else if (nativeFs) {
+        nativeFs = false;
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if ((document.fullscreenElement || document.webkitFullscreenElement) && exit) Promise.resolve(exit.call(document)).catch(() => { /* ignore */ });
+      }
+      updateOverlay();
+      setTimeout(resetSticks, 300);
     }
 
     function act(a) {
@@ -2583,6 +2746,7 @@
         case 'submit': if (!ui.submitting) submitScore(); break;
         case 'board-solo': loadBoard('solo'); break;
         case 'board-coop': loadBoard('coop'); break;
+        case 'fullscreen': setFullscreen(!isFullscreen()); break;
       }
     }
 
@@ -2719,6 +2883,20 @@
       });
       on(canvas, 'contextmenu', e => e.preventDefault());
       on(window, 'beforeunload', () => Net.close());
+      // switch between touch and mouse layouts depending on what is actually used
+      on(window, 'pointerdown', e => { if (e.pointerType === 'touch') setTouchMode(true); }, true);
+      on(window, 'pointermove', e => {
+        if (e.pointerType === 'mouse' && (Math.abs(e.movementX) + Math.abs(e.movementY)) > 2 && wrap && wrap.contains(e.target)) setTouchMode(false);
+      });
+      on(window, 'resize', () => resetSticks());
+      const onFsChange = () => {
+        if (!(document.fullscreenElement || document.webkitFullscreenElement) && nativeFs) {
+          nativeFs = false;
+          if (isFullscreen()) setFullscreen(false);
+        }
+      };
+      on(document, 'fullscreenchange', onFsChange);
+      on(document, 'webkitfullscreenchange', onFsChange);
     } else if ('IntersectionObserver' in window) {
       const io = new IntersectionObserver(entries => { visible = entries[0].isIntersecting; });
       io.observe(canvas);

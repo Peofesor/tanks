@@ -360,6 +360,214 @@ body {
     background: rgba(255, 183, 3, 0.2);
 }
 
+/* --- Venus Tanks: touch controls & fullscreen --- */
+.vt-wrap {
+    container-type: size;
+    touch-action: manipulation;
+}
+
+.vt-touch {
+    position: absolute;
+    inset: 0;
+    display: none;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.vt-touch.vt-show {
+    display: block;
+}
+
+.vt-stick {
+    position: absolute;
+    width: 110px;
+    height: 110px;
+    margin: -55px 0 0 -55px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    background: rgba(20, 6, 3, 0.18);
+    opacity: 0.45;
+    pointer-events: none;
+    transition: opacity 0.15s;
+}
+
+.vt-stick.vt-active {
+    opacity: 1;
+}
+
+.vt-knob {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 46px;
+    height: 46px;
+    margin: -23px 0 0 -23px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.5);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+.vt-stick-aim .vt-knob {
+    background: rgba(255, 183, 3, 0.7);
+}
+
+.vt-tbtn {
+    position: absolute;
+    font-family: "Montserrat", sans-serif;
+    font-weight: 800;
+    color: #fff;
+    border: 2px solid rgba(255, 255, 255, 0.5);
+    background: rgba(20, 6, 3, 0.45);
+    border-radius: 50%;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.vt-tbtn-mine {
+    right: 14px;
+    top: 30%;
+    width: 64px;
+    height: 64px;
+    font-size: 12px;
+    border-color: rgba(255, 59, 48, 0.8);
+}
+
+.vt-tbtn-mine:active {
+    background: rgba(255, 59, 48, 0.6);
+}
+
+.vt-tbtn-pause {
+    right: 8px;
+    top: 6px;
+    width: 40px;
+    height: 40px;
+    font-size: 13px;
+}
+
+.vt-rotate {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 20px;
+    color: #fff;
+    font-size: 18px;
+    font-weight: 700;
+    background: rgba(20, 7, 3, 0.94);
+}
+
+.vt-rotate-icon {
+    font-size: 54px;
+    color: #ffb703;
+    margin-bottom: 8px;
+}
+
+.vt-wrap.vt-fs {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    aspect-ratio: auto;
+    margin: 0;
+    border-radius: 0;
+    background: #140703;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.vt-wrap.vt-fs canvas {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+}
+
+html.vt-noscroll,
+html.vt-noscroll body {
+    overflow: hidden;
+}
+
+@media (orientation: portrait) {
+    .vt-wrap.vt-fs .vt-rotate {
+        display: flex;
+    }
+}
+
+/* compact menus when the game area is small (phones) */
+@container (max-height: 440px) {
+    .vt-panel {
+        padding: 10px 16px;
+        border-radius: 14px;
+    }
+
+    .vt-panel h2 {
+        font-size: 22px;
+        letter-spacing: 2px;
+    }
+
+    .vt-sub {
+        margin: 4px 0 6px;
+        font-size: 12px;
+    }
+
+    .vt-small {
+        margin: 4px 0;
+        font-size: 11px;
+    }
+
+    .vt-btns {
+        gap: 6px;
+        margin: 8px 0;
+    }
+
+    .vt-btns button {
+        padding: 7px 14px;
+        font-size: 12px;
+    }
+
+    .vt-btns.vt-grid {
+        grid-template-columns: repeat(2, minmax(120px, 1fr));
+    }
+
+    .vt-keys,
+    .vt-controls {
+        display: none;
+    }
+
+    .vt-code {
+        font-size: 30px;
+    }
+
+    .vt-submit {
+        margin: 6px 0;
+    }
+
+    .vt-submit input {
+        width: 140px;
+        padding: 6px 10px;
+        font-size: 13px;
+    }
+
+    .vt-board {
+        font-size: 11px;
+        min-width: 0;
+    }
+
+    .vt-board th,
+    .vt-board td {
+        padding: 2px 8px;
+    }
+}
+
 @media(max-width: 768px) {
     .vt-panel {
         padding: 16px;
