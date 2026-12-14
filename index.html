@@ -34,9 +34,9 @@
     <script>
         VenusTanks.create(document.getElementById('vt-canvas'), {
             overlay: document.getElementById('vt-overlay'),
-            // Global leaderboard (Supabase). Leave empty to keep scores in the browser only.
-            // Setup: docs/venus-tanks-leaderboard.sql
-            leaderboard: { url: '', key: '' }
+            // Global leaderboard (Firebase Firestore). Leave empty to keep scores in the browser only.
+            // Setup: docs/venus-tanks-leaderboard.md
+            leaderboard: { projectId: '', apiKey: '' }
         });
 
         const intel = document.getElementById('vt-intel');

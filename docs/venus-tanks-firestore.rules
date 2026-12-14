@@ -1,0 +1,37 @@
+rules_version = '2';
+
+// Venus Tanks leaderboard rules for Firebase Firestore.
+// Paste into: Firebase console > Firestore Database > Rules > Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /{board}/{scoreId} {
+      // Anyone may read the two leaderboards.
+      allow read: if board in ['venus_tanks_solo', 'venus_tanks_coop'];
+
+      // Anyone may add a score, but only a well-formed, plausible one:
+      // at most 15,000 points per mission reached and at least 3 seconds of play per cleared mission.
+      allow create: if board in ['venus_tanks_solo', 'venus_tanks_coop']
+        && request.resource.data.keys().hasOnly(['name', 'score', 'mission', 'kills', 'duration_s'])
+        && request.resource.data.keys().hasAll(['name', 'score', 'mission', 'kills', 'duration_s'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 16
+        && request.resource.data.mission is int
+        && request.resource.data.mission >= 1
+        && request.resource.data.mission <= 1000
+        && request.resource.data.score is int
+        && request.resource.data.score >= 1
+        && request.resource.data.score <= request.resource.data.mission * 15000
+        && request.resource.data.kills is int
+        && request.resource.data.kills >= 0
+        && request.resource.data.kills <= 10000
+        && request.resource.data.duration_s is int
+        && request.resource.data.duration_s >= (request.resource.data.mission - 1) * 3
+        && request.resource.data.duration_s <= 360000;
+
+      // Scores can never be changed or deleted from the browser.
+      allow update, delete: if false;
+    }
+  }
+}

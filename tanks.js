@@ -737,15 +737,18 @@
   const fmt = n => Math.round(n).toLocaleString('en-US');
 
   // ------------------------------------------------------------------
-  // Leaderboard: Supabase REST (PostgREST) when configured, localStorage otherwise
-  //   options.leaderboard = { url: 'https://xyz.supabase.co', key: '<anon public key>' }
+  // Leaderboard: Firebase Firestore (REST, no SDK) when configured, localStorage otherwise
+  //   options.leaderboard = { projectId: 'my-project', apiKey: '<web API key>' }
+  // Each mode has its own collection (venus_tanks_solo, venus_tanks_coop), so
+  // "top 10 by score" only needs Firestore's automatic single-field index.
   // ------------------------------------------------------------------
   function makeBoard(cfg) {
-    const url = cfg && cfg.url ? cfg.url.replace(/\/$/, '') : '';
-    const key = cfg && cfg.key ? cfg.key : '';
-    const online = !!(url && key);
-    const table = (cfg && cfg.table) || 'venus_tanks_scores';
-    const headers = { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
+    const projectId = cfg && cfg.projectId ? cfg.projectId : '';
+    const apiKey = cfg && cfg.apiKey ? cfg.apiKey : '';
+    const online = !!projectId;
+    const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+    const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+    const collection = mode => 'venus_tanks_' + mode;
     const localKey = mode => 'venusTanks.board.' + mode;
 
     function localTop(mode) {
@@ -758,16 +761,32 @@
       list.length = Math.min(list.length, 10);
       try { localStorage.setItem(localKey(mode), JSON.stringify(list)); } catch (e) { /* ignore */ }
     }
+    const intOf = v => (v && v.integerValue !== undefined ? parseInt(v.integerValue, 10) : 0);
 
     return {
       online,
       async top(mode) {
         if (!online) return { rows: localTop(mode), source: 'local' };
         try {
-          const q = `select=name,score,mission&mode=eq.${encodeURIComponent(mode)}&order=score.desc,created_at.asc&limit=10`;
-          const r = await fetch(`${url}/rest/v1/${table}?${q}`, { headers });
+          const r = await fetch(`${base}:runQuery${keyParam}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: collection(mode) }],
+                orderBy: [{ field: { fieldPath: 'score' }, direction: 'DESCENDING' }],
+                limit: 10,
+              },
+            }),
+          });
           if (!r.ok) throw new Error('HTTP ' + r.status);
-          return { rows: await r.json(), source: 'global' };
+          const rows = (await r.json())
+            .filter(x => x.document)
+            .map(x => {
+              const f = x.document.fields || {};
+              return { name: f.name ? f.name.stringValue : '?', score: intOf(f.score), mission: intOf(f.mission) };
+            });
+          return { rows, source: 'global' };
         } catch (e) {
           return { rows: localTop(mode), source: 'fallback' };
         }
@@ -775,11 +794,20 @@
       async submit(entry) {
         localAdd(entry.mode, { name: entry.name, score: entry.score, mission: entry.mission });
         if (!online) return true;
+        const int = v => ({ integerValue: String(Math.max(0, Math.round(v))) });
         try {
-          const r = await fetch(`${url}/rest/v1/${table}`, {
+          const r = await fetch(`${base}/${collection(entry.mode)}${keyParam}`, {
             method: 'POST',
-            headers: Object.assign({ Prefer: 'return=minimal' }, headers),
-            body: JSON.stringify(entry),
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fields: {
+                name: { stringValue: entry.name },
+                score: int(entry.score),
+                mission: int(entry.mission),
+                kills: int(entry.kills),
+                duration_s: int(entry.duration_s),
+              },
+            }),
           });
           return r.ok;
         } catch (e) {
@@ -2421,7 +2449,7 @@
       const boardMode = mode === 'coop' ? 'coop' : 'solo';
       const kills = Object.values(stats.kills).reduce((a, b) => a + b, 0);
       const ok = await board.submit({ name, score, mission, mode: boardMode, kills, duration_s: Math.round(stats.runTime) });
-      if (!ok) ui.error = 'Could not reach the global leaderboard – saved in this browser.';
+      if (!ok) ui.error = 'The global leaderboard did not accept the score – it was saved in this browser.';
       ui.submitting = false;
       ui.submitted = true;
       loadBoard(boardMode);
