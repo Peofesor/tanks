@@ -25,8 +25,9 @@ Open `index.html` in a browser, or serve the folder with any static web server.
 
 A gamepad works for player 2 (or for player 1 when playing alone): left stick drives, right stick aims, RT fires, LT or A lays a mine, Start pauses.
 
-On phones and tablets, touch controls appear automatically: the left thumb drives, the right thumb aims and fires when let go (a quick tap fires too), and the MINE button lays a mine. "Play fullscreen" fills the screen; turn the phone sideways. Local co-op and versus need a keyboard, so the touch menu offers solo and online only.
 P or Esc pauses, M toggles sound.
+
+On phones and tablets, touch controls appear automatically: the left thumb drives, the right thumb aims and fires when let go (a quick tap fires too), and the MINE button lays a mine. "Play fullscreen" fills the screen; turn the phone sideways. Local co-op and versus need a keyboard, so the touch menu offers solo and online only.
 
 ## Scoring
 
