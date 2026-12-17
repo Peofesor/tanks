@@ -43,17 +43,19 @@ Some strict networks (certain corporate or mobile networks) block direct connect
 
 ## Global leaderboard
 
-Without configuration, scores are stored in the browser. For a shared leaderboard, the game uses its own free Firebase project with Firestore over the REST API. No SDK and no server code are needed.
+Without configuration, scores are stored in the browser. For a shared leaderboard, the game uses its own free Firebase project with Firestore over the REST API. It needs no SDK, no server code and no API key.
 
 1. Create a Firebase project and a Firestore database.
 2. Publish `docs/venus-tanks-firestore.rules` as the Firestore rules.
-3. Put the project ID and the web API key into `index.html`:
+3. Put the project ID into `index.html`:
 
 ```js
-leaderboard: { projectId: 'venus-tanks-xxxxx', apiKey: 'AIza...' }
+leaderboard: { projectId: 'your-project-id' }
 ```
 
-Step-by-step guide: [docs/venus-tanks-leaderboard.md](docs/venus-tanks-leaderboard.md). The API key is public by design. The rules only allow reading scores and adding plausible new ones; scores cannot be changed or deleted from the browser.
+The project ID is public and grants no access; the rules only allow reading scores and adding plausible new ones. Scores cannot be changed or deleted from the browser. Never commit API keys or tokens.
+
+Step-by-step guide: [docs/venus-tanks-leaderboard.md](docs/venus-tanks-leaderboard.md).
 
 ## Embedding
 

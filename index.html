@@ -34,9 +34,9 @@
     <script>
         VenusTanks.create(document.getElementById('vt-canvas'), {
             overlay: document.getElementById('vt-overlay'),
-            // Global leaderboard (Firebase Firestore). The web API key is public by design; the Firestore rules protect the data.
-            // Setup: docs/venus-tanks-leaderboard.md
-            leaderboard: { projectId: 'tanks-e62c8', apiKey: 'AIzaSyAKldagJ5IZrsELT6N7gX5QWC6NG9vMV1s' }
+            // Global leaderboard (Firebase Firestore). Only the public project ID, no key: the
+            // Firestore security rules protect the data. Setup: docs/venus-tanks-leaderboard.md
+            leaderboard: { projectId: 'tanks-e62c8' }
         });
 
         const intel = document.getElementById('vt-intel');

@@ -738,16 +738,15 @@
 
   // ------------------------------------------------------------------
   // Leaderboard: Firebase Firestore (REST, no SDK) when configured, localStorage otherwise
-  //   options.leaderboard = { projectId: 'my-project', apiKey: '<web API key>' }
+  //   options.leaderboard = { projectId: 'my-project' }
+  // No API key is needed: the Firestore security rules alone decide what a visitor may do.
   // Each mode has its own collection (venus_tanks_solo, venus_tanks_coop), so
   // "top 10 by score" only needs Firestore's automatic single-field index.
   // ------------------------------------------------------------------
   function makeBoard(cfg) {
     const projectId = cfg && cfg.projectId ? cfg.projectId : '';
-    const apiKey = cfg && cfg.apiKey ? cfg.apiKey : '';
     const online = !!projectId;
     const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
-    const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
     const collection = mode => 'venus_tanks_' + mode;
     const localKey = mode => 'venusTanks.board.' + mode;
 
@@ -768,7 +767,7 @@
       async top(mode) {
         if (!online) return { rows: localTop(mode), source: 'local' };
         try {
-          const r = await fetch(`${base}:runQuery${keyParam}`, {
+          const r = await fetch(`${base}:runQuery`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -796,7 +795,7 @@
         if (!online) return true;
         const int = v => ({ integerValue: String(Math.max(0, Math.round(v))) });
         try {
-          const r = await fetch(`${base}/${collection(entry.mode)}${keyParam}`, {
+          const r = await fetch(`${base}/${collection(entry.mode)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
