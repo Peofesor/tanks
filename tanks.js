@@ -20,8 +20,11 @@
   const CAMPAIGN_LENGTH = 20;
   const STEP = 1 / 120;
   const SAVE_KEY = 'venusTanks.v1';
-  const VS_TARGET = 5;                 // round wins needed in versus
+  const VS_TARGET = 2;                 // round wins needed in versus (best of three)
+  const CLEAR_TIME = 5.5;              // seconds the mission-clear screen stays up
+  const MUSIC_VOL = 0.45;              // music level relative to the effects
   const SNAP_RATE = 1 / 30;            // online snapshots per second (host -> guest)
+  const INTERP_MS = 50;                // the guest shows the world this far behind the host, to absorb jitter
   const PEERJS_URL = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
   const PEER_PREFIX = 'venus-tanks-';
   const JOIN_TIMEOUT = 20;                 // seconds a guest waits for the direct connection
@@ -50,6 +53,17 @@
       name: 'Player 2', color: '#ff4fa3', dark: '#a3175f',
       speed: 140, bodyTurn: 11, bullets: 5, bounces: 1, bulletSpeed: 280, fireCd: 0.1, mines: 2,
       turretTurn: 5, behave: 'kite', prefer: 240, bank: 1, predict: 0.6, dodge: 0.8, think: 1.2, jitter: 0.03,
+    },
+    // the buddy-turret power-up: a friendly gun that can't move, one per player colour
+    buddy: {
+      name: 'Buddy', color: '#7fb8ff', dark: '#2a5fae', speed: 0, turretTurn: 3,
+      bullets: 2, bounces: 1, bulletSpeed: 300, fireCd: 1.1, mines: 0,
+      behave: 'static', bank: 1, predict: 0.5, dodge: 0, think: 1, jitter: 0.03,
+    },
+    buddy2: {
+      name: 'Buddy', color: '#ff9fcf', dark: '#a3175f', speed: 0, turretTurn: 3,
+      bullets: 2, bounces: 1, bulletSpeed: 300, fireCd: 1.1, mines: 0,
+      behave: 'static', bank: 1, predict: 0.5, dodge: 0, think: 1, jitter: 0.03,
     },
     a: {
       name: 'Sentry', desc: 'Stationary turret. Slow shells, one bounce.',
@@ -107,9 +121,51 @@
     },
   };
   const ENEMY_KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
-  const TYPE_KEYS = ['player', 'player2', ...ENEMY_KEYS];   // index <-> key for network snapshots
+  const TYPE_KEYS = ['player', 'player2', ...ENEMY_KEYS, 'buddy', 'buddy2'];   // index <-> key for network snapshots
   const TYPE_INDEX = Object.fromEntries(TYPE_KEYS.map((k, i) => [k, i]));
   const KILL_POINTS = { a: 100, b: 150, c: 200, d: 250, e: 300, f: 400, g: 500, h: 600, i: 1000 };
+
+  // ------------------------------------------------------------------
+  // Power-ups: one at a time appears near the middle of the map
+  // ------------------------------------------------------------------
+  const POWERUPS = {
+    rocket: { name: 'ROCKET', color: '#ff9f1c', shots: 6 },
+    bounce: { name: 'BOUNCE ROCKET', color: '#8ac926', shots: 3 },
+    triple: { name: 'TRIPLE SHOT', color: '#4cc9f0', shots: 5 },
+    homing: { name: 'HOMING ROCKET', color: '#ef233c', shots: 4 },
+    drill: { name: 'DRILL', color: '#d4a373', shots: 6 },
+    ammo: { name: 'AMMO PACK', color: '#dbe8ff', time: 15 },
+    shield: { name: 'SHIELD', color: '#7bdff2' },
+    turbo: { name: 'TURBO', color: '#ffd166', time: 10 },
+    buddy: { name: 'BUDDY TURRET', color: '#9be564' },
+  };
+  const POWERUP_KEYS = Object.keys(POWERUPS);
+  const WEAPONS = ['rocket', 'bounce', 'triple', 'homing', 'drill'];
+  // Playground: every power-up on a pedestal, a ring of sandstone and dummy targets that never fight back
+  const PLAYGROUND_MAP = [
+    '......................',
+    '......................',
+    '.......xxx..xxx.......',
+    '.....xxx......xxx.....',
+    '....xx..........xx....',
+    '....x............x....',
+    '......................',
+    '......................',
+    '....x............x....',
+    '....xx..........xx....',
+    '.....xxx......xxx.....',
+    '.......xxx..xxx.......',
+    '......................',
+    '......................',
+  ];
+  const PG_CENTER = { x: 480, y: 320 };
+  const PG_DUMMIES = [['a', 480, 80], ['b', 790, 120], ['c', 850, 320], ['d', 790, 520], ['e', 480, 560], ['f', 170, 520], ['g', 110, 320], ['i', 170, 120]];
+  const PG_ITEM_R = 85, PG_ITEM_BACK = 2.5, PG_DUMMY_BACK = 2, PG_CRATE_BACK = 7;
+  const ITEM_FIRST = 6, ITEM_NEXT = 12;    // seconds until the first item / the next one after a pickup
+  const AMMO_BONUS = 3, TURBO_FACTOR = 1.6;
+  // shell kinds, also used in network snapshots
+  const HOMING_RANGE = 230;            // px: homing rockets only feel enemies this close
+  const SHELL = { normal: 0, rocket: 1, bounce: 2, homing: 3, drill: 4 };
 
   // ------------------------------------------------------------------
   // Campaign maps: 22 x 14 interior, the outer wall ring is added automatically.
@@ -563,9 +619,97 @@
   // ------------------------------------------------------------------
   // Sound effects (tiny WebAudio synth)
   // ------------------------------------------------------------------
+  // Loop window of tanks-music.mp3 in seconds: skips the MP3 encoder's lead-in so the loop is seamless.
+  const MUSIC_LOOP = [1105 / 44100, (1105 + 6992896) / 44100];
   const Sfx = {
     ctx: null,
     muted: false,
+    volume: 0.8,
+    out: null,
+    tracks: {},
+    loading: null,
+    musicSrc: null,
+    musicGain: null,
+    musicPos: 0,
+    musicWhen: 0,
+    musicWanted: false,
+    startupEnd: 0,
+    bus() {
+      if (!this.out) {
+        this.out = this.ctx.createGain();
+        this.out.connect(this.ctx.destination);
+        this.applyVolume();
+      }
+      return this.out;
+    },
+    applyVolume() {
+      if (!this.out) return;
+      const v = this.muted ? 0 : this.volume * this.volume;   // squared: feels more even on a slider
+      this.out.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03);
+    },
+    loadTracks(base) {
+      if (this.loading || !this.ctx) return this.loading;
+      const files = { startup: 'tanks-startup.mp3', music: 'tanks-music.mp3', finish: 'tanks-level-finish.mp3' };
+      this.loading = Promise.all(Object.entries(files).map(([key, f]) =>
+        fetch(base + f)
+          .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); })
+          .then(b => new Promise((res, rej) => this.ctx.decodeAudioData(b, res, rej)))
+          .then(buf => {
+            this.tracks[key] = buf;
+            if (key === 'music' && this.musicWanted) this.musicOn();
+          })
+          .catch(() => { /* the game works without its music */ })));
+      return this.loading;
+    },
+    track(name, vol = 0.9) {
+      const buf = this.tracks[name];
+      if (!buf || !this.ctx) return;
+      const src = this.ctx.createBufferSource(), g = this.ctx.createGain();
+      src.buffer = buf;
+      g.gain.value = vol;
+      src.connect(g).connect(this.bus());
+      src.start();
+      if (name === 'startup') this.startupEnd = this.ctx.currentTime + buf.duration;
+    },
+    musicOn() {
+      this.musicWanted = true;
+      const buf = this.tracks.music;
+      if (!buf || !this.ctx || this.musicSrc) return;
+      const now = this.ctx.currentTime, when = Math.max(now, this.startupEnd - 0.2);
+      const src = this.ctx.createBufferSource(), g = this.ctx.createGain();
+      src.buffer = buf;
+      src.loop = true;
+      src.loopStart = MUSIC_LOOP[0];
+      src.loopEnd = MUSIC_LOOP[1] || buf.duration;
+      g.gain.setValueAtTime(0, now);
+      g.gain.setValueAtTime(0, when);
+      g.gain.linearRampToValueAtTime(MUSIC_VOL, when + 0.5);
+      src.connect(g).connect(this.bus());
+      const offset = Math.max(this.musicPos, MUSIC_LOOP[0]);
+      src.start(when, offset);
+      this.musicSrc = src;
+      this.musicGain = g;
+      this.musicWhen = when;
+      this.musicPos = offset;
+    },
+    musicOff(reset) {
+      this.musicWanted = false;
+      if (this.musicSrc) {
+        const now = this.ctx.currentTime, src = this.musicSrc;
+        if (now > this.musicWhen) {
+          // remember where we are (wrapped into the loop) so the track resumes there
+          let pos = this.musicPos + (now - this.musicWhen);
+          const ls = src.loopStart, le = src.loopEnd;
+          if (pos > le) pos = ls + (pos - ls) % (le - ls);
+          this.musicPos = pos;
+        }
+        this.musicGain.gain.cancelScheduledValues(now);
+        this.musicGain.gain.setTargetAtTime(0, now, 0.08);
+        src.stop(now + 0.4);
+        this.musicSrc = null;
+      }
+      if (reset) this.musicPos = 0;
+    },
     unlock() {
       if (!this.ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -583,7 +727,7 @@
       if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
       g.gain.setValueAtTime(vol, t);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      o.connect(g).connect(this.ctx.destination);
+      o.connect(g).connect(this.bus());
       o.start(t);
       o.stop(t + dur + 0.02);
     },
@@ -598,7 +742,7 @@
       f.type = 'lowpass';
       f.frequency.value = freq;
       g.gain.value = vol;
-      s.connect(f).connect(g).connect(this.ctx.destination);
+      s.connect(f).connect(g).connect(this.bus());
       s.start(t);
     },
     shoot() { this.tone(520, 0.09, 'square', 0.05, 180); },
@@ -608,6 +752,8 @@
     mine() { this.tone(660, 0.08, 'sine', 0.08); this.tone(880, 0.08, 'sine', 0.05); },
     blip() { this.tone(1300, 0.03, 'sine', 0.025); },
     fizzle() { this.tone(200, 0.06, 'square', 0.03, 120); },
+    pickup() { [660, 880, 1175].forEach((n, i) => setTimeout(() => this.tone(n, 0.1, 'triangle', 0.06), i * 60)); },
+    shieldBreak() { this.tone(1400, 0.15, 'triangle', 0.06, 400); this.noise(0.15, 0.08, 3000); },
     jingle(up) {
       const notes = up ? [523, 659, 784, 1047] : [392, 330, 262, 196];
       notes.forEach((n, i) => setTimeout(() => this.tone(n, 0.18, 'triangle', 0.07), i * 120));
@@ -722,7 +868,7 @@
   // ------------------------------------------------------------------
   // Save data
   // ------------------------------------------------------------------
-  const DEFAULT_SAVE = { best: 0, checkpoint: 1, coopCheckpoint: 1, muted: false, name: '' };
+  const DEFAULT_SAVE = { best: 0, checkpoint: 1, coopCheckpoint: 1, muted: false, volume: 0.8, name: '' };
   function loadSave() {
     try {
       return Object.assign({}, DEFAULT_SAVE, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}'));
@@ -827,6 +973,7 @@
     conn: null,
     onData: null,
     onStatus: null,
+    stats: null,          // set to [] in tests to record traffic: [dir, Date.now(), bytes, type]
     _loading: null,
     load() {
       if (window.Peer) return Promise.resolve();
@@ -852,7 +999,10 @@
     // that never open are dropped quietly so they can't take the room down.
     attach(c) {
       this.conn = c;
-      c.on('data', d => { if (this.conn === c && this.onData) this.onData(d); });
+      c.on('data', d => {
+        if (this.stats) this.stats.push(['in', Date.now(), JSON.stringify(d).length, d.t]);
+        if (this.conn === c && this.onData) this.onData(d);
+      });
       c.on('close', () => { if (this.conn === c) { this.conn = null; this.status('closed'); } });
       c.on('error', () => { /* close follows */ });
     },
@@ -911,7 +1061,9 @@
         '(common on mobile data and some company or school networks). Try another network, for example both on home Wi-Fi.';
       peer.on('open', () => {
         if (this.peer !== peer) return;
-        const c = peer.connect(PEER_PREFIX + code, { reliable: true, serialization: 'json' });
+        // "reliable: false" in PeerJS only means unordered: messages still arrive, but a lost
+        // packet no longer holds up everything behind it. Sequence numbers sort out the order.
+        const c = peer.connect(PEER_PREFIX + code, { reliable: false, serialization: 'json' });
         timer = setTimeout(() => { if (!c.open) fail(blocked); }, JOIN_TIMEOUT * 1000);
         c.on('iceStateChanged', s => { if (s === 'failed' && !c.open) fail(blocked); });
         c.on('open', () => {
@@ -931,6 +1083,7 @@
       });
     },
     send(d) {
+      if (this.stats) this.stats.push(['out', Date.now(), JSON.stringify(d).length, d.t]);
       if (this.conn && this.conn.open) this.conn.send(d);
     },
     close() {
@@ -955,7 +1108,24 @@
     canvas.height = H * dpr;
 
     const save = demo ? Object.assign({}, DEFAULT_SAVE) : loadSave();
-    if (!demo) Sfx.muted = !!save.muted;
+    if (!demo) {
+      Sfx.muted = !!save.muted;
+      Sfx.volume = typeof save.volume === 'number' ? clamp(save.volume, 0, 1) : 0.8;
+    }
+    const AUDIO_BASE = opts.audioBase ?? 'audio/';
+    function unlockAudio() {
+      Sfx.unlock();
+      if (!demo) Sfx.loadTracks(AUDIO_BASE);
+    }
+    // startup jingle on every level start, music while playing, fanfare on mission clear
+    function stateAudio(s, prev) {
+      if (demo) return;
+      if (s === 'play') { Sfx.musicOn(); return; }
+      Sfx.musicOff(['menu', 'lobby', 'over', 'win', 'vsover'].includes(s));
+      if (prev === 'paused' || s === prev) return;
+      if (s === 'intro') Sfx.track('startup');
+      else if (s === 'clear') Sfx.track('finish');
+    }
 
     let grid = new Uint8Array(COLS * ROWS);
     let tanks = [], bullets = [], mines = [], particles = [], tracks = [];
@@ -969,6 +1139,13 @@
     let vs = { round: 1, wins: [0, 0], roundWinner: -1, order: 0, endT: 0 };
     let running = true, visible = true, rafId = 0, nextTankId = 1, prevState = 'play';
     let netEvents = [], snapT = 0, inputSendT = 0, guestRecvT = 0;
+    let item = null, itemT = ITEM_FIRST;     // the power-up waiting on the map
+    let netUrgent = false;                   // host: a fire/mine press from the guest wants an answer now
+    let snapSeq = 0, inputSeq = 0, lastSnapQ = -1, lastInputQ = -1, guestGridVer = -1, clockOff = null;
+    let ghostMines = [];                     // guest: own mines shown before the host confirms them
+    let carry = {};                          // pid -> power-ups a player takes into the next mission
+    let pads = [], pgDummies = [], pgCrates = [];   // playground: item pedestals, dummies and crates waiting to come back
+    const testMode = !demo && typeof location !== 'undefined' && new URLSearchParams(location.search).has('test');
     const guestTanks = new Map();
     const ui = { view: 'main', code: '', net: '', error: '', notice: '', boardMode: 'solo', board: null, name: save.name || '', submitted: false, submitting: false, finished: false };
 
@@ -1060,6 +1237,8 @@
       mines = [];
       players = [];
       missionTime = 0;
+      item = null;
+      itemT = testMode ? 2 : ITEM_FIRST;
       spawns.forEach((s, i) => {
         const x = (s.c + 0.5) * TILE, y = (s.r + 0.5) * TILE;
         if (s.pid !== undefined) {
@@ -1083,6 +1262,7 @@
           t.body = Math.round(t.turret / (Math.PI / 2)) * (Math.PI / 2);
         }
       }
+      if (!demo && role !== 'guest') applyCarry();
     }
 
     function makeTank(type, x, y, team) {
@@ -1090,6 +1270,7 @@
       return {
         id: nextTankId++, type, def, team, x, y, vx: 0, vy: 0, body: 0, turret: 0, alive: true, pid: undefined,
         cool: rand(0.4, 1.2), bulletsOut: 0, minesOut: 0, tread: 0, trackAcc: 0, cloak: 0, reveal: 0,
+        weapon: null, shots: 0, shield: false, turboT: 0, ammoT: 0,
         aiDriven: team === 1 || demo,
         ai: { planT: rand(0.2, 0.8), path: [], aimT: rand(0, 0.3), aim: null, mineT: rand(1, 3), fleeFrom: null, stuckT: 0, lastX: x, lastY: y, idleAim: rand(TAU) },
       };
@@ -1212,8 +1393,10 @@
         case 'w': wreckFx(ev[1], ev[2], ev[3], ev[4]); break;
         case 'c': crateFx(ev[1], ev[2]); break;
         case 'b': Sfx.bounce(); break;
-        case 'n': Sfx.mine(); break;
-        case 'j': Sfx.jingle(!!ev[1]); break;
+        case 'n': if (!(role === 'guest' && ev[1] === 1)) Sfx.mine(); break;
+        case 'j': if (!(ev[1] && mode !== 'versus' && Sfx.tracks.finish)) Sfx.jingle(!!ev[1]); break;   // the recorded fanfare replaces the synth one
+        case 'u': pickupFx(ev[1], ev[2], POWERUP_KEYS[ev[3]]); break;
+        case 's': shieldFx(ev[1], ev[2]); break;
       }
     }
 
@@ -1264,6 +1447,26 @@
       g.globalAlpha = 0.45;
       drawTank(g, x, y, body, turret, { color: '#3a2a24', dark: '#1d1411' }, 1, 0, 1);
       g.restore();
+    }
+    function pickupFx(x, y, key) {
+      const pu = POWERUPS[key];
+      for (let i = 0; i < 18; i++) {
+        const a = rand(TAU), s = rand(40, 160);
+        addP({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.25, 0.5), size: rand(2, 4), kind: 'spark', drag: 4 });
+      }
+      addP({ x, y, vx: 0, vy: 0, life: 0.35, size: 34, kind: 'ring' });
+      // stack labels when several power-ups are picked up in quick succession
+      const stacked = particles.filter(p => p.kind === 'label' && p.t < 0.8 && Math.abs(p.x - x) < 80).length;
+      addP({ x, y: y - 30 - stacked * 16, vx: 0, vy: -28, life: 1.4, size: 13, kind: 'label', text: pu.name, color: pu.color });
+      Sfx.pickup();
+    }
+    function shieldFx(x, y) {
+      for (let i = 0; i < 16; i++) {
+        const a = rand(TAU), s = rand(60, 180);
+        addP({ x: x + Math.cos(a) * 20, y: y + Math.sin(a) * 20, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.2, 0.45), size: rand(2, 3.5), kind: 'spark', drag: 4 });
+      }
+      addP({ x, y, vx: 0, vy: 0, life: 0.3, size: 30, kind: 'ring' });
+      Sfx.shieldBreak();
     }
     function crateFx(cx, cy) {
       for (let i = 0; i < 10; i++) {
@@ -1317,9 +1520,23 @@
     }
 
     // ---------------- actions ----------------
+    const maxShells = t => t.def.bullets + (t.ammoT > 0 ? AMMO_BONUS : 0);
+
+    // What the next shot looks like: the tank's own shell, or the power-up weapon.
+    function shotSpec(t) {
+      const d = t.def;
+      switch (t.weapon) {
+        case 'rocket': return { kind: SHELL.rocket, speed: 560, bounces: 1, rocket: true };
+        case 'bounce': return { kind: SHELL.bounce, speed: 500, bounces: 2, rocket: true };
+        case 'homing': return { kind: SHELL.homing, speed: 210, bounces: 0, rocket: true };
+        case 'drill': return { kind: SHELL.drill, speed: 150, bounces: 0, rocket: false };
+        default: return { kind: d.rocket ? SHELL.rocket : SHELL.normal, speed: d.bulletSpeed, bounces: d.bounces, rocket: !!d.rocket };
+      }
+    }
+
     function fire(t) {
       const d = t.def;
-      if (t.cool > 0 || t.bulletsOut >= d.bullets) return false;
+      if (t.cool > 0 || t.bulletsOut >= maxShells(t)) return false;
       t.cool = d.fireCd;
       const a = t.turret, ca = Math.cos(a), sa = Math.sin(a);
       const mx = t.x + ca * 24, my = t.y + sa * 24;
@@ -1328,13 +1545,19 @@
         if (!t.aiDriven && !(role === 'host' && t.pid === 1)) Sfx.fizzle();
         return false;
       }
-      bullets.push({
-        x: mx, y: my, vx: ca * d.bulletSpeed, vy: sa * d.bulletSpeed, speed: d.bulletSpeed,
-        bounces: d.bounces, rocket: !!d.rocket, owner: t, team: t.team, r: d.rocket ? 5 : 4, age: 0, dead: false, trailT: 0,
-      });
-      t.bulletsOut++;
+      const spec = shotSpec(t);
+      const angles = t.weapon === 'triple' ? [a - 0.22, a, a + 0.22] : [a];
+      for (const aa of angles) {
+        bullets.push({
+          x: mx, y: my, vx: Math.cos(aa) * spec.speed, vy: Math.sin(aa) * spec.speed, speed: spec.speed,
+          bounces: spec.bounces, rocket: spec.rocket, kind: spec.kind, owner: t, team: t.team,
+          r: spec.rocket ? 5 : 4, age: 0, dead: false, trailT: 0,
+        });
+        t.bulletsOut++;
+      }
+      if (t.weapon && --t.shots <= 0) { t.weapon = null; t.shots = 0; }
       t.reveal = 0.45;
-      emit('m', mx, my, a, d.rocket ? 1 : 0);
+      emit('m', mx, my, a, spec.rocket ? 1 : 0);
       return true;
     }
 
@@ -1343,19 +1566,27 @@
       if (mines.some(m => hypot(m.x - t.x, m.y - t.y) < 30)) return false;
       mines.push({ x: t.x, y: t.y, owner: t, team: t.team, timer: MINE_FUSE, age: 0, dead: false });
       t.minesOut++;
-      emit('n');
+      emit('n', t.pid === undefined ? -1 : t.pid);
       return true;
     }
 
     function killTank(t) {
       if (!t.alive) return;
+      if (t.shield) {
+        t.shield = false;
+        t.shieldT = 0.6;                  // brief grace so one blast can't hit twice
+        emit('s', t.x, t.y);
+        return;
+      }
+      if (t.shieldT > 0) return;
       t.alive = false;
       emit('x', t.x, t.y, 0);
       emit('w', t.x, t.y, t.body, t.turret + rand(-0.6, 0.6));
       if (t.team === 1) {
         stats.kills[t.type] = (stats.kills[t.type] || 0) + 1;
         killedSpawns.add(t.spawn);
-        if (!demo) score += KILL_POINTS[t.type] || 100;
+        if (t.dummy) pgDummies.push({ type: t.type, x: t.home.x, y: t.home.y, t: PG_DUMMY_BACK });
+        else if (!demo) score += KILL_POINTS[t.type] || 100;
       }
     }
 
@@ -1376,6 +1607,7 @@
           grid[r * COLS + c] = EMPTY;
           gridVer++;
           wallsDirty = true;
+          crateGone(c, r);
           emit('c', cx, cy);
         }
       }
@@ -1427,8 +1659,9 @@
       t.body += clamp(diff, -turn, turn);
       const left = Math.abs(angDiff(target, t.body));
       const f = left < 0.3 ? 1 : left < 0.9 ? 0.45 : 0.1;
-      t.vx = dx * d.speed * f;
-      t.vy = dy * d.speed * f;
+      const speed = d.speed * (t.turboT > 0 ? TURBO_FACTOR : 1);
+      t.vx = dx * speed * f;
+      t.vy = dy * speed * f;
     }
 
     function addTrack(t, moved) {
@@ -1470,17 +1703,24 @@
 
     function updateBullet(b, dt) {
       b.age += dt;
+      if (b.kind === SHELL.homing) {
+        if (b.age > 12) { killBullet(b); return; }   // safety net against endless circling
+        if (b.age > 0.35) steerHoming(b, dt);
+      }
       const n = Math.max(1, Math.ceil(b.speed * dt / 4));
       for (let i = 0; i < n && !b.dead; i++) {
         const sx = b.vx * dt / n, sy = b.vy * dt / n;
         const nx = b.x + sx, ny = b.y + sy;
         if (blocksShell(tileAtPx(nx, ny))) {
+          // the drill digs through sandstone and keeps going; it dies on solid walls
+          if (b.kind === SHELL.drill && tileAtPx(nx, ny) === CRATE) { drillCrate(nx, ny); continue; }
           if (b.bounces <= 0) { killBullet(b); return; }
           const hx = blocksShell(tileAtPx(nx, b.y)), hy = blocksShell(tileAtPx(b.x, ny));
           if (hx) b.vx = -b.vx;
           if (hy) b.vy = -b.vy;
           if (!hx && !hy) { b.vx = -b.vx; b.vy = -b.vy; }
           b.bounces--;
+          b.bounceAge = b.age;
           emit('p', b.x, b.y);
           emit('b');
           continue;
@@ -1489,6 +1729,39 @@
         b.y = ny;
       }
       rocketTrail(b, dt);
+    }
+
+    // Homing rockets fly straight until an enemy comes within HOMING_RANGE and in sight. They lock
+    // on to it and keep it while it stays in range; the turn rate builds up slowly, so they fly one
+    // calm arc instead of weaving between targets. Out of range or out of sight, they fly straight on.
+    function steerHoming(b, dt) {
+      const near = o => o && o.alive && hypot(o.x - b.x, o.y - b.y) < HOMING_RANGE && clearLine(b.x, b.y, o.x, o.y);
+      if (!near(b.target)) {
+        let bd = Infinity;
+        b.target = null;
+        for (const o of tanks) {
+          if (o.team === b.team || !near(o)) continue;
+          const d = hypot(o.x - b.x, o.y - b.y);
+          if (d < bd) { bd = d; b.target = o; }
+        }
+      }
+      const cur = Math.atan2(b.vy, b.vx), tg = b.target;
+      let want = 0;   // nothing in range: ease back to flying straight
+      if (tg) want = clamp(angDiff(Math.atan2(tg.y - b.y, tg.x - b.x), cur) * 4, -1.8, 1.8);
+      b.turn = (b.turn || 0) + (want - (b.turn || 0)) * Math.min(1, 3 * dt);
+      const na = cur + b.turn * dt;
+      b.vx = Math.cos(na) * b.speed;
+      b.vy = Math.sin(na) * b.speed;
+    }
+
+    function drillCrate(x, y) {
+      const c = Math.floor(x / TILE), r = Math.floor(y / TILE);
+      grid[r * COLS + c] = EMPTY;
+      gridVer++;
+      wallsDirty = true;
+      crateGone(c, r);
+      emit('c', (c + 0.5) * TILE, (r + 0.5) * TILE);
+      emit('p', x, y);
     }
 
     function rocketTrail(b, dt) {
@@ -1522,6 +1795,8 @@
         if (b.dead) continue;
         for (const t of tanks) {
           if (!t.alive || (t === b.owner && b.age < 0.12)) continue;
+          // a buddy turret's shells never hurt the player who placed it (or the turret itself)
+          if (b.owner && b.owner.buddyOf && (t.id === b.owner.buddyOf || t === b.owner)) continue;
           if ((b.x - t.x) ** 2 + (b.y - t.y) ** 2 < (TANK_R + b.r) ** 2) {
             killBullet(b, false);
             killTank(t);
@@ -1535,7 +1810,15 @@
         for (let j = i + 1; j < bullets.length; j++) {
           const b = bullets[j];
           if (b.dead) continue;
+          if (a.owner === b.owner && a.age < 0.3 && b.age < 0.3) continue;   // a fresh triple shot
           if ((a.x - b.x) ** 2 + (a.y - b.y) ** 2 < (a.r + b.r + 1) ** 2) {
+            // a drill shell grinds through other shells
+            const ad = a.kind === SHELL.drill, bd = b.kind === SHELL.drill;
+            if (ad !== bd) {
+              killBullet(ad ? b : a);
+              if (ad) continue;
+              break;
+            }
             killBullet(a);
             killBullet(b);
             break;
@@ -1552,6 +1835,87 @@
         }
       }
       bullets = bullets.filter(b => !b.dead);
+    }
+
+    // ---------------- power-ups ----------------
+    // The free tile closest to the middle that no tank or mine is sitting on.
+    function itemSpot() {
+      const cx = COLS / 2, cy = ROWS / 2, spots = [];
+      for (let r = 1; r < ROWS - 1; r++) for (let c = 1; c < COLS - 1; c++) {
+        if (grid[r * COLS + c] !== EMPTY) continue;
+        const x = (c + 0.5) * TILE, y = (r + 0.5) * TILE;
+        if (tanks.some(t => t.alive && hypot(t.x - x, t.y - y) < 70)) continue;
+        if (mines.some(m => hypot(m.x - x, m.y - y) < 50)) continue;
+        spots.push({ x, y, d: hypot(c + 0.5 - cx, r + 0.5 - cy) });
+      }
+      spots.sort((p, q) => p.d - q.d);
+      return spots.length ? spots[Math.floor(Math.random() * Math.min(3, spots.length))] : null;
+    }
+
+    function spawnItem(key) {
+      const spot = itemSpot();
+      if (!spot) return false;
+      item = { key: key || POWERUP_KEYS[Math.floor(Math.random() * POWERUP_KEYS.length)], x: spot.x, y: spot.y, age: 0 };
+      return true;
+    }
+
+    function givePowerup(t, key) {
+      const pu = POWERUPS[key];
+      if (WEAPONS.includes(key)) { t.weapon = key; t.shots = pu.shots; }
+      else if (key === 'shield') t.shield = true;
+      else if (key === 'turbo') t.turboT = pu.time;
+      else if (key === 'ammo') t.ammoT = pu.time;
+      else if (key === 'buddy') spawnBuddy(t);
+      emit('u', t.x, t.y, POWERUP_KEYS.indexOf(key));
+    }
+
+    // A friendly turret next to its owner: it can't move, but aims and fires at the owner's foes.
+    function spawnBuddy(owner) {
+      for (const o of tanks) if (o.alive && o.buddyOf === owner.id) { o.alive = false; emit('p', o.x, o.y); }
+      // It stands on the line from its owner to the nearest foe, as a shield.
+      const corners = [[0, 0], [-14, -14], [14, -14], [-14, 14], [14, 14]];
+      const foe0 = tanks.filter(o => o.alive && o.team !== owner.team)
+        .sort((p, q) => hypot(p.x - owner.x, p.y - owner.y) - hypot(q.x - owner.x, q.y - owner.y))[0];
+      const base = foe0 ? Math.atan2(foe0.y - owner.y, foe0.x - owner.x) : owner.turret;
+      let spot = null;
+      search: for (const off of [0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6, 2.2, -2.2, Math.PI]) {
+        for (const dist of [40, 54, 68]) {
+          const a = base + off, x = owner.x + Math.cos(a) * dist, y = owner.y + Math.sin(a) * dist;
+          if (!corners.every(([dx, dy]) => tileAtPx(x + dx, y + dy) === EMPTY)) continue;
+          if (!clearLine(owner.x, owner.y, x, y)) continue;
+          if (tanks.some(o => o.alive && hypot(o.x - x, o.y - y) < TANK_R * 2 + 2)) continue;
+          spot = [x, y];
+          break search;
+        }
+      }
+      if (!spot) return null;
+      const b = makeTank(owner.team === 2 ? 'buddy2' : 'buddy', spot[0], spot[1], owner.team);
+      b.buddyOf = owner.id;
+      b.aiDriven = true;
+      b.cool = 0.6;
+      const foe = nearestFoe(b);
+      b.turret = foe ? Math.atan2(foe.y - b.y, foe.x - b.x) : owner.turret;
+      b.body = owner.body;
+      tanks.push(b);
+      emit('p', b.x, b.y);
+      return b;
+    }
+
+    function updateItem(dt) {
+      if (demo || state !== 'play' || mode === 'playground') return;
+      if (!item) {
+        itemT -= dt;
+        if (itemT <= 0 && !spawnItem()) itemT = 1;
+        return;
+      }
+      item.age += dt;
+      for (const p of humans()) {
+        if (!p.alive || hypot(p.x - item.x, p.y - item.y) > TANK_R + 16) continue;
+        givePowerup(p, item.key);
+        item = null;
+        itemT = testMode ? 3 : ITEM_NEXT;
+        return;
+      }
     }
 
     // ---------------- AI ----------------
@@ -1692,6 +2056,11 @@
       if (ai.aimT <= 0) {
         ai.aimT = rand(0.18, 0.32);
         ai.aim = foe ? findShot(t, foe) : null;
+        if (t.buddyOf && ai.aim === null) {
+          // a buddy turret looks for any foe it can hit, nearest first
+          const foes = tanks.filter(o => o.alive && o.team !== t.team).sort((p, q) => hypot(p.x - t.x, p.y - t.y) - hypot(q.x - t.x, q.y - t.y));
+          for (const o of foes.slice(1)) { const a = findShot(t, o); if (a !== null) { ai.aim = a; break; } }
+        }
         if (ai.aim === null && foe) ai.idleAim = Math.atan2(foe.y - t.y, foe.x - t.x) + rand(-0.9, 0.9);
       }
       const want = ai.aim !== null ? ai.aim : ai.idleAim;
@@ -1774,18 +2143,35 @@
     }
 
     function pressFire(pid) {
-      if (role === 'guest') inputs[1].fireN++;
+      if (role === 'guest') { inputs[1].fireN++; sendInputNow(); }
       else inputs[pid].fire = true;
     }
     function pressMine(pid) {
-      if (role === 'guest') inputs[1].mineN++;
-      else inputs[pid].mine = true;
+      if (role === 'guest') {
+        inputs[1].mineN++;
+        sendInputNow();
+        predictMine();
+      } else inputs[pid].mine = true;
+    }
+    function sendInputNow() {
+      sendInput();
+      inputSendT = SNAP_RATE;
+    }
+    // Guest-side preview of a mine, using the same rules the host will apply.
+    function predictMine() {
+      const me = players[1];
+      if (!me || !me.alive || me.minesOut + ghostMines.length >= me.def.mines) return;
+      if ([...mines, ...ghostMines].some(m => hypot(m.x - me.x, m.y - me.y) < 30)) return;
+      ghostMines.push({ x: me.x, y: me.y, timer: MINE_FUSE, age: 0, owner: me });
+      Sfx.mine();
     }
 
     // ---------------- game flow ----------------
     function setState(s) {
+      const prev = state;
       state = s;
       stateT = 0;
+      stateAudio(s, prev);
       if (s === 'over') { ui.submitted = false; ui.submitting = false; ui.error = ''; }
       if (!demo) updateOverlay();
     }
@@ -1796,8 +2182,33 @@
       inputs[1].aimMode = role === 'local' || touchMode ? 'angle' : 'mouse';
     }
 
+    // Called when a mission is cleared: whoever is still alive keeps what they have.
+    function saveCarry() {
+      carry = {};
+      for (const p of humans()) {
+        if (!p.alive) continue;
+        carry[p.pid] = {
+          weapon: p.weapon, shots: p.shots, shield: p.shield, turboT: p.turboT, ammoT: p.ammoT,
+          buddy: tanks.some(o => o.alive && o.buddyOf === p.id),
+        };
+      }
+    }
+
+    // Applied once, at the start of the next mission; dying loses it.
+    function applyCarry() {
+      if (mode !== 'solo' && mode !== 'coop') { carry = {}; return; }
+      for (const p of humans()) {
+        const c = carry[p.pid];
+        if (!c) continue;
+        Object.assign(p, { weapon: c.weapon, shots: c.shots, shield: c.shield, turboT: c.turboT, ammoT: c.ammoT });
+        if (c.buddy) spawnBuddy(p);
+      }
+      carry = {};
+    }
+
     function startCampaign(m, from) {
-      Sfx.unlock();
+      carry = {};
+      unlockAudio();
       mode = m;
       lives = 3;
       score = 0;
@@ -1809,13 +2220,97 @@
     }
 
     function startVersus() {
-      Sfx.unlock();
+      unlockAudio();
       mode = 'versus';
       vs = { round: 1, wins: [0, 0], roundWinner: -1, order: Math.floor(Math.random() * VS_MAPS.length), endT: 0 };
       stats = { kills: {}, from: 1, runTime: 0 };
       resetInputs();
       loadArena();
       setState('intro');
+    }
+
+    function loadPlayground() {
+      mission = 1;
+      parseMap(PLAYGROUND_MAP);
+      spawns = [];
+      killedSpawns = new Set();
+      attempts = 0;
+      newLevelVisuals(4242);
+      spawnTanks();
+      const p = makeTank('player', PG_CENTER.x, PG_CENTER.y, 0);
+      p.pid = 0;
+      p.cool = 0;
+      p.turret = -Math.PI / 2;
+      p.body = -Math.PI / 2;
+      players[0] = p;
+      tanks.push(p);
+      for (const [type, x, y] of PG_DUMMIES) spawnDummy(type, x, y);
+      pads = POWERUP_KEYS.map((key, i) => {
+        const a = -Math.PI / 2 + i / POWERUP_KEYS.length * TAU;
+        return { key, x: PG_CENTER.x + Math.cos(a) * PG_ITEM_R, y: PG_CENTER.y + Math.sin(a) * PG_ITEM_R, on: true, t: 0, age: 1 };
+      });
+      pgDummies = [];
+      pgCrates = [];
+    }
+
+    function spawnDummy(type, x, y) {
+      const t = makeTank(type, x, y, 1);
+      t.dummy = true;
+      t.aiDriven = false;
+      t.home = { x, y };
+      t.turret = t.body = Math.atan2(PG_CENTER.y - y, PG_CENTER.x - x);
+      tanks.push(t);
+      return t;
+    }
+
+    function startPlayground() {
+      unlockAudio();
+      mode = 'playground';
+      lives = 3;
+      score = 0;
+      stats = { kills: {}, from: 1, runTime: 0 };
+      resetInputs();
+      loadPlayground();
+      setState('intro');
+    }
+
+    // pedestals refill, dummies and sandstone come back after a moment
+    function updatePlayground(dt) {
+      for (const pad of pads) {
+        if (!pad.on) {
+          pad.t -= dt;
+          if (pad.t <= 0) { pad.on = true; pad.age = 0; }
+          continue;
+        }
+        pad.age += dt;
+        const p = players[0];
+        if (p && p.alive && hypot(p.x - pad.x, p.y - pad.y) < TANK_R + 16) {
+          givePowerup(p, pad.key);
+          pad.on = false;
+          pad.t = PG_ITEM_BACK;
+        }
+      }
+      const free = (x, y, r) => !tanks.some(t => t.alive && hypot(t.x - x, t.y - y) < r);
+      pgDummies = pgDummies.filter(d => {
+        d.t -= dt;
+        if (d.t > 0 || !free(d.x, d.y, TANK_R * 2 + 4)) return true;
+        spawnDummy(d.type, d.x, d.y);
+        emit('p', d.x, d.y);
+        return false;
+      });
+      pgCrates = pgCrates.filter(k => {
+        k.t -= dt;
+        const x = (k.c + 0.5) * TILE, y = (k.r + 0.5) * TILE;
+        if (k.t > 0 || !free(x, y, TANK_R + 24) || bullets.some(b => !b.dead && hypot(b.x - x, b.y - y) < 30)) return true;
+        grid[k.r * COLS + k.c] = CRATE;
+        gridVer++;
+        wallsDirty = true;
+        return false;
+      });
+    }
+
+    function crateGone(c, r) {
+      if (mode === 'playground') pgCrates.push({ c, r, t: PG_CRATE_BACK });
     }
 
     function toMenu() {
@@ -1846,15 +2341,22 @@
         if (!t.alive) continue;
         t.cool -= dt;
         t.reveal -= dt;
+        if (t.turboT > 0) t.turboT = Math.max(0, t.turboT - dt);
+        if (t.ammoT > 0) t.ammoT = Math.max(0, t.ammoT - dt);
+        if (t.shieldT > 0) t.shieldT -= dt;
         if (t.def.cloak) t.cloak = clamp(t.cloak + (t.reveal > 0 ? -dt * 6 : dt * 0.8), 0, 1);
         if (t.pid !== undefined && !demo) {
           if (state === 'play') updatePlayerTank(t, inputs[t.pid], dt); else drive(t, 0, 0, dt);
+        } else if (t.dummy) {
+          drive(t, 0, 0, dt);
         } else {
           updateAI(t, dt);
         }
         moveTank(t, dt);
       }
       separateTanks();
+      updateItem(dt);
+      if (mode === 'playground' && state === 'play') updatePlayground(dt);
       for (const b of bullets) updateBullet(b, dt);
       updateMines(dt);
       collisions();
@@ -1872,6 +2374,8 @@
         } else {
           vs.endT = 0;
         }
+      } else if (state === 'play' && mode === 'playground') {
+        if (!alive.length) setState('dead');
       } else if (state === 'play') {
         const enemiesLeft = tanks.some(t => t.alive && t.team === 1);
         if (!alive.length) {
@@ -1892,11 +2396,12 @@
         vs.endT = 0;
         loadArena();
         setState('intro');
-      } else if (state === 'dead' && stateT > 2.4) {
-        if (demo) { loadMission(1 + Math.floor(Math.random() * 14)); setState('intro'); }
+      } else if (state === 'dead' && stateT > (mode === 'playground' ? 1.4 : 2.4)) {
+        if (mode === 'playground') { loadPlayground(); setState('play'); }
+        else if (demo) { loadMission(1 + Math.floor(Math.random() * 14)); setState('intro'); }
         else if (lives <= 0) { ui.finished = false; persist(); setState('over'); }
         else { spawnTanks(); tracks = []; setState('intro'); }
-      } else if (state === 'clear' && stateT > 2.6) {
+      } else if (state === 'clear' && stateT > (demo ? 2.6 : CLEAR_TIME)) {
         if (demo) { loadMission(1 + Math.floor(Math.random() * 14)); setState('intro'); return; }
         const next = mission + 1;
         if (mode === 'solo') save.best = Math.max(save.best, mission);
@@ -1905,6 +2410,7 @@
           else save.checkpoint = Math.max(save.checkpoint || 1, next);
         }
         persist();
+        saveCarry();
         if (mission === CAMPAIGN_LENGTH) { setState('win'); return; }
         loadMission(next);
         setState('intro');
@@ -1914,6 +2420,7 @@
     function persist() {
       if (demo) return;
       save.muted = Sfx.muted;
+      save.volume = Sfx.volume;
       save.name = ui.name;
       writeSave(save);
     }
@@ -1937,29 +2444,35 @@
 
     function snapshot() {
       const s = {
-        t: 's', lv: levelId, m: mission, mode, st: state, stT: r3(stateT), l: lives, sc: score,
+        t: 's', q: ++snapSeq, ht: Math.round(performance.now()), lv: levelId, m: mission, mode, st: state, stT: r3(stateT), l: lives, sc: score,
         g2: lastGain, vs: [vs.round, vs.wins[0], vs.wins[1], vs.roundWinner],
         k: tanks.map(t => [t.id, TYPE_INDEX[t.type], t.team, r1(t.x), r1(t.y), r3(t.body), r3(t.turret), t.alive ? 1 : 0,
-          r3(t.cloak), t.bulletsOut, t.minesOut, t.pid === undefined ? -1 : t.pid]),
-        b: bullets.map(b => [r1(b.x), r1(b.y), r1(b.vx), r1(b.vy), b.rocket ? 1 : 0, b.team]),
+          r3(t.cloak), t.bulletsOut, t.minesOut, t.pid === undefined ? -1 : t.pid,
+          t.weapon ? POWERUP_KEYS.indexOf(t.weapon) : -1, t.shots, t.shield ? 1 : 0, r1(t.turboT), r1(t.ammoT)]),
+        b: bullets.map(b => [r1(b.x), r1(b.y), r1(b.vx), r1(b.vy), b.rocket ? 1 : 0, b.team, b.kind || 0, r3(b.age - (b.bounceAge || 0))]),
+        it: item ? [POWERUP_KEYS.indexOf(item.key), r1(item.x), r1(item.y)] : null,
         mi: mines.map(m => [r1(m.x), r1(m.y), r3(m.timer), TYPE_INDEX[m.owner.type]]),
         ev: netEvents,
       };
-      if (gridVer !== sentGridVer) { s.g = Array.from(grid).join(''); sentGridVer = gridVer; }
+      if (gridVer !== sentGridVer) { s.g = Array.from(grid).join(''); s.gv = gridVer; sentGridVer = gridVer; }
       if (state === 'over' || state === 'win' || state === 'vsover') { s.kl = stats.kills; s.fin = ui.finished ? 1 : 0; }
       netEvents = [];
       return s;
     }
 
     function onRemoteInput(d) {
+      if (d.q !== undefined) {
+        if (d.q <= lastInputQ) return;          // arrived after a newer one
+        lastInputQ = d.q;
+      }
       const i = inputs[1];
       i.up = !!d.u; i.down = !!d.d; i.left = !!d.l; i.right = !!d.r;
       i.mx = d.mx; i.my = d.my;
       i.aimMode = d.am ? 'mouse' : 'angle';
       i.padX = d.px || 0; i.padY = d.py || 0;
       i.padAim = d.pa === null || d.pa === undefined ? null : d.pa;
-      if (d.f > i.remoteF) i.fire = true;
-      if (d.m > i.remoteM) i.mine = true;
+      if (d.f > i.remoteF) { i.fire = true; netUrgent = true; }
+      if (d.m > i.remoteM) { i.mine = true; netUrgent = true; }
       i.remoteF = d.f;
       i.remoteM = d.m;
     }
@@ -1968,19 +2481,40 @@
     function sendInput() {
       const i = inputs[1];
       Net.send({
-        t: 'i', u: i.up ? 1 : 0, d: i.down ? 1 : 0, l: i.left ? 1 : 0, r: i.right ? 1 : 0,
+        t: 'i', q: ++inputSeq, u: i.up ? 1 : 0, d: i.down ? 1 : 0, l: i.left ? 1 : 0, r: i.right ? 1 : 0,
         mx: r1(i.mx), my: r1(i.my), am: i.aimMode === 'mouse' ? 1 : 0,
         px: r3(i.padX), py: r3(i.padY), pa: i.padAim === null ? null : r3(i.padAim), f: i.fireN, m: i.mineN,
       });
     }
 
+    function applyGrid(s) {
+      for (let i = 0; i < grid.length; i++) grid[i] = s.g.charCodeAt(i) - 48;
+      guestGridVer = s.gv ?? guestGridVer;
+      wallsDirty = true;
+    }
+
     function applySnapshot(s) {
+      if (s.q !== undefined) {
+        if (s.q <= lastSnapQ) {
+          // overtaken by a newer snapshot: keep only its effects and a newer map
+          if (s.g && (s.gv ?? 0) > guestGridVer) applyGrid(s);
+          for (const ev of s.ev) playEvent(ev);
+          return;
+        }
+        lastSnapQ = s.q;
+      }
+      // host clock -> local clock: the smallest delay seen, drifting up slowly if the link gets slower
+      if (s.ht !== undefined) {
+        const off = performance.now() - s.ht;
+        clockOff = clockOff === null || off < clockOff ? off : clockOff + (off - clockOff) * 0.01;
+      }
       if (s.lv !== levelId) {
         levelId = s.lv;
         renderGround(s.mode === 'versus' ? 100 + s.vs[0] : s.m);
         decals.x.clearRect(0, 0, W, H);
         tracks = [];
         particles = [];
+        ghostMines = [];
         guestTanks.clear();
       }
       mode = s.mode;
@@ -1989,12 +2523,15 @@
       score = s.sc;
       lastGain = s.g2;
       vs.round = s.vs[0]; vs.wins = [s.vs[1], s.vs[2]]; vs.roundWinner = s.vs[3];
-      if (s.g) {
-        for (let i = 0; i < grid.length; i++) grid[i] = s.g.charCodeAt(i) - 48;
-        wallsDirty = true;
-      }
+      if (s.g && (s.gv === undefined || s.gv > guestGridVer)) applyGrid(s);
       if (s.kl) { stats.kills = s.kl; ui.finished = !!s.fin; }
-      if (s.st !== state) { state = s.st; stateT = s.stT; updateOverlay(); } else stateT = s.stT;
+      if (s.st !== state) {
+        const prev = state;
+        state = s.st;
+        stateT = s.stT;
+        stateAudio(state, prev);
+        updateOverlay();
+      } else stateT = s.stT;
 
       const seen = new Set();
       for (const e of s.k) {
@@ -2006,21 +2543,34 @@
           t.turret = e[6];
           guestTanks.set(e[0], t);
         }
-        t.from = { x: t.x, y: t.y, b: t.body, t: t.turret };
-        t.to = { x: e[3], y: e[4], b: e[5], t: e[6] };
+        // position history in host time; guestUpdate draws the tank a little in the past
+        const ht = s.ht ?? performance.now();
+        if (!t.hist) t.hist = [];
+        t.hist.push([ht, e[3], e[4], e[5], e[6]]);
+        if (t.hist.length > 10) t.hist.shift();
         t.alive = !!e[7];
         t.cloak = e[8];
         t.bulletsOut = e[9];
         t.minesOut = e[10];
         t.pid = e[11] < 0 ? undefined : e[11];
+        t.weapon = e[12] >= 0 ? POWERUP_KEYS[e[12]] : null;
+        t.shots = e[13] || 0;
+        t.shield = !!e[14];
+        t.turboT = e[15] || 0;
+        t.ammoT = e[16] || 0;
         seen.add(e[0]);
       }
       for (const id of [...guestTanks.keys()]) if (!seen.has(id)) guestTanks.delete(id);
       tanks = [...guestTanks.values()];
       players = [];
       for (const t of tanks) if (t.pid !== undefined) players[t.pid] = t;
-      bullets = s.b.map(b => ({ x: b[0], y: b[1], vx: b[2], vy: b[3], rocket: !!b[4], team: b[5], r: b[4] ? 5 : 4 }));
+      const bht = s.ht ?? performance.now();
+      bullets = s.b.map(b => ({ x: b[0], y: b[1], x0: b[0], y0: b[1], ht: bht, since: b[7] ?? 0, vx: b[2], vy: b[3], rocket: !!b[4], team: b[5], kind: b[6] || 0, r: b[4] ? 5 : 4 }));
+      if (s.it) {
+        if (!item || item.key !== POWERUP_KEYS[s.it[0]] || item.x !== s.it[1] || item.y !== s.it[2]) item = { key: POWERUP_KEYS[s.it[0]], x: s.it[1], y: s.it[2], age: 0 };
+      } else item = null;
       mines = s.mi.map(m => ({ x: m[0], y: m[1], timer: m[2], owner: { def: TYPES[TYPE_KEYS[m[3]]] } }));
+      ghostMines = ghostMines.filter(gm => gm.age < 0.6 && !mines.some(m => hypot(m.x - gm.x, m.y - gm.y) < 40));
       guestRecvT = performance.now();
       for (const ev of s.ev) playEvent(ev);
     }
@@ -2032,20 +2582,42 @@
       for (const tr of tracks) tr.age += dt;
       if (tracks.length && tracks[0].age > 9) tracks = tracks.filter(tr => tr.age < 9);
       updateParticles(dt);
-      const a = clamp((performance.now() - guestRecvT) / 1000 / SNAP_RATE, 0, 1);
+      // the moment (in host time) the guest is showing
+      const rt = performance.now() - (clockOff ?? 0) - INTERP_MS;
       for (const t of tanks) {
-        if (!t.to) continue;
+        const h = t.hist;
+        if (!h || !h.length) continue;
         const ox = t.x, oy = t.y;
-        t.x = t.from.x + (t.to.x - t.from.x) * a;
-        t.y = t.from.y + (t.to.y - t.from.y) * a;
-        t.body = t.from.b + angDiff(t.to.b, t.from.b) * a;
-        t.turret = t.from.t + angDiff(t.to.t, t.from.t) * a;
+        let p;
+        if (rt <= h[0][0] || h.length === 1) p = h[0];
+        else if (rt >= h[h.length - 1][0]) {
+          // a late snapshot: carry on along the last movement for a moment, then hold
+          const A = h[h.length - 2], B = h[h.length - 1], span = B[0] - A[0];
+          const k = span > 0 ? Math.min(rt - B[0], 80) / span : 0;
+          p = [rt, B[1] + (B[1] - A[1]) * k, B[2] + (B[2] - A[2]) * k, B[3] + angDiff(B[3], A[3]) * k, B[4] + angDiff(B[4], A[4]) * k];
+        } else {
+          let i = h.length - 2;
+          while (i > 0 && h[i][0] > rt) i--;
+          const A = h[i], B = h[i + 1], k = (rt - A[0]) / (B[0] - A[0] || 1);
+          p = [rt, A[1] + (B[1] - A[1]) * k, A[2] + (B[2] - A[2]) * k, A[3] + angDiff(B[3], A[3]) * k, A[4] + angDiff(B[4], A[4]) * k];
+        }
+        t.x = p[1];
+        t.y = p[2];
+        t.body = p[3];
+        t.turret = p[4];
         if (t.alive) addTrack(t, hypot(t.x - ox, t.y - oy));
       }
       const me = players[1];
       if (me && me.alive && inputs[1].aimMode === 'mouse') me.turret = Math.atan2(inputs[1].my - me.y, inputs[1].mx - me.x);
-      for (const b of bullets) { b.x += b.vx * dt; b.y += b.vy * dt; rocketTrail(b, dt); }
+      for (const b of bullets) {
+        const back = Math.max((rt - b.ht) / 1000, -b.since);
+        b.x = b.x0 + b.vx * back;
+        b.y = b.y0 + b.vy * back;
+        rocketTrail(b, dt);
+      }
       for (const m of mines) m.timer -= dt;
+      for (const gm of ghostMines) { gm.age += dt; gm.timer -= dt; }
+      if (item) item.age += dt;
     }
 
     // ---------------- online: session handling ----------------
@@ -2057,6 +2629,9 @@
       } else if (s === 'connected') {
         role = ui.view === 'host' ? 'host' : 'guest';
         sentGridVer = -1;
+        snapSeq = inputSeq = 0;
+        lastSnapQ = lastInputQ = guestGridVer = -1;
+        clockOff = null;
         netEvents = [];
         inputs[1].remoteF = inputs[1].remoteM = 0;
         inputs[1].fireN = inputs[1].mineN = 0;
@@ -2105,6 +2680,7 @@
       drawMines();
       if (wallsDirty) renderWalls();
       ctx.drawImage(walls.c, 0, 0, W, H);
+      drawItem();
       for (const t of tanks) if (t.alive) drawTankInstance(t);
       drawBullets();
       drawParticles();
@@ -2117,7 +2693,21 @@
     function drawTankInstance(t) {
       let alpha = 1;
       if (t.def.cloak) alpha = 1 - t.cloak * (demo ? 0.85 : 0.97);
+      if (t.turboT > 0) drawExhaust(t);
       drawTank(ctx, t.x, t.y, t.body, t.turret, t.def, alpha, t.tread);
+      if (t.shield) {
+        ctx.save();
+        ctx.globalAlpha = 0.5 + Math.sin(time * 5) * 0.15;
+        ctx.strokeStyle = POWERUPS.shield.color;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, 23, 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = 0.12;
+        ctx.fillStyle = POWERUPS.shield.color;
+        ctx.fill();
+        ctx.restore();
+      }
       if (t.def.cloak && t.cloak > 0.9) {
         ctx.save();
         ctx.globalAlpha = 0.06 + Math.sin(time * 6 + t.x) * 0.03;
@@ -2127,9 +2717,233 @@
         ctx.stroke();
         ctx.restore();
       }
-      if (t.pid !== undefined && mode !== 'solo' && !demo) {
+      if (t.pid !== undefined && (mode === 'coop' || mode === 'versus') && !demo) {
         text(`P${t.pid + 1}`, t.x, t.y - 27, 11, 'center', t.def.color, 800);
       }
+    }
+
+    // Two flickering jets behind the tank, pointing away from where it is heading.
+    function drawExhaust(t) {
+      const mx = t.x - (t.exX ?? t.x), my = t.y - (t.exY ?? t.y);
+      t.exX = t.x;
+      t.exY = t.y;
+      const moving = hypot(mx, my) > 0.2;
+      if (moving) t.exA = Math.atan2(my, mx);
+      const a = t.exA ?? t.body;
+      const len = (moving ? 11 : 4) + Math.random() * 6;
+      const cx = Math.cos(a), sy = Math.sin(a);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const side of [-1, 1]) {
+        const bx = t.x - cx * 15 - sy * 7 * side, by = t.y - sy * 15 + cx * 7 * side;
+        for (const [l, w, col] of [[len, 4.5, 'rgba(255,120,30,0.75)'], [len * 0.55, 2.2, 'rgba(255,240,170,0.9)']]) {
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.moveTo(bx - sy * w, by + cx * w);
+          ctx.lineTo(bx - cx * l, by - sy * l);
+          ctx.lineTo(bx + sy * w, by - cx * w);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Item icons, drawn in a 20×20 box centred on the origin.
+    function cartridge(x, w, top, bottom) {
+      const h = w / 2;
+      ctx.beginPath();
+      ctx.moveTo(x - h, top + w * 1.3);
+      ctx.bezierCurveTo(x - h, top + w * 0.4, x - h * 0.4, top, x, top);
+      ctx.bezierCurveTo(x + h * 0.4, top, x + h, top + w * 0.4, x + h, top + w * 1.3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(x - h, top + w * 1.3 + 1.2, w, bottom - top - w * 1.3 - 1.2);
+    }
+    function drawIcon(key, color) {
+      ctx.fillStyle = color;
+      ctx.strokeStyle = color;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const dark = '#20110c';
+      switch (key) {
+        case 'rocket':
+          ctx.rotate(Math.PI / 4);
+          ctx.beginPath();
+          ctx.moveTo(0, -10);
+          ctx.quadraticCurveTo(4.5, -5, 3.6, 4);
+          ctx.lineTo(-3.6, 4);
+          ctx.quadraticCurveTo(-4.5, -5, 0, -10);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(-3.4, -0.5); ctx.lineTo(-7, 6); ctx.lineTo(-3.4, 4);
+          ctx.moveTo(3.4, -0.5); ctx.lineTo(7, 6); ctx.lineTo(3.4, 4);
+          ctx.fill();
+          ctx.fillStyle = '#ffd166';
+          ctx.beginPath();
+          ctx.moveTo(-2.2, 5); ctx.lineTo(0, 10.5); ctx.lineTo(2.2, 5);
+          ctx.fill();
+          ctx.fillStyle = dark;
+          ctx.beginPath();
+          ctx.arc(0, -3.5, 1.6, 0, TAU);
+          ctx.fill();
+          break;
+        case 'bounce':
+          // a shot ricocheting off a wall
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-10, 8.5); ctx.lineTo(10, 8.5);
+          ctx.stroke();
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(-8, -7); ctx.lineTo(0, 5.5); ctx.lineTo(6.5, -4.5);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(9, -9); ctx.lineTo(2.6, -6.4); ctx.lineTo(8.2, -2.6);
+          ctx.closePath();
+          ctx.fill();
+          break;
+        case 'triple':
+          cartridge(-4.5, 7, -10, 10);
+          ctx.fillStyle = dark;
+          ctx.fillRect(-8, 0.4, 7, 1.2);
+          ctx.fillStyle = color;
+          ctx.font = '800 15px Montserrat, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('3', 5.5, 1.5);
+          break;
+        case 'homing':
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(0, 0, 8, 0, TAU); ctx.stroke();
+          ctx.beginPath(); ctx.arc(0, 0, 4.2, 0, TAU); ctx.stroke();
+          ctx.beginPath(); ctx.arc(0, 0, 1.5, 0, TAU); ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(0, -11); ctx.lineTo(0, -5.5); ctx.moveTo(0, 11); ctx.lineTo(0, 5.5);
+          ctx.moveTo(-11, 0); ctx.lineTo(-5.5, 0); ctx.moveTo(11, 0); ctx.lineTo(5.5, 0);
+          ctx.stroke();
+          break;
+        case 'drill':
+          ctx.rotate(-Math.PI / 4);
+          ctx.translate(0, -0.5);
+          ctx.fillRect(-3.2, -9, 6.4, 4);
+          ctx.beginPath();
+          ctx.moveTo(-5.5, -4); ctx.lineTo(5.5, -4); ctx.lineTo(0, 10);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = dark;
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(-4.6, -1); ctx.lineTo(3.8, -3);
+          ctx.moveTo(-3.3, 3); ctx.lineTo(2.7, 1.2);
+          ctx.moveTo(-2, 6.8); ctx.lineTo(1.5, 5.4);
+          ctx.stroke();
+          break;
+        case 'ammo':
+          for (const x of [-6.5, 0, 6.5]) cartridge(x, 4.6, -9.5, 9.5);
+          break;
+        case 'shield':
+          ctx.beginPath();
+          ctx.moveTo(0, -10);
+          ctx.lineTo(8.5, -6.5);
+          ctx.lineTo(8.5, 0);
+          ctx.quadraticCurveTo(7.5, 7, 0, 10.5);
+          ctx.quadraticCurveTo(-7.5, 7, -8.5, 0);
+          ctx.lineTo(-8.5, -6.5);
+          ctx.closePath();
+          ctx.fill();
+          // shaded right half, like a heraldic shield
+          ctx.fillStyle = 'rgba(0,0,0,0.28)';
+          ctx.beginPath();
+          ctx.moveTo(0, -10);
+          ctx.lineTo(8.5, -6.5);
+          ctx.lineTo(8.5, 0);
+          ctx.quadraticCurveTo(7.5, 7, 0, 10.5);
+          ctx.closePath();
+          ctx.fill();
+          break;
+        case 'buddy':
+          // a little turret: base, dome and barrel
+          roundRect(ctx, -9, -1, 18, 10, 3);
+          ctx.fill();
+          ctx.fillRect(-1.8, -11, 3.6, 9);
+          ctx.beginPath();
+          ctx.arc(0, -1, 5, 0, TAU);
+          ctx.fill();
+          ctx.fillStyle = dark;
+          ctx.beginPath();
+          ctx.arc(0, -1, 2.2, 0, TAU);
+          ctx.fill();
+          break;
+        case 'turbo':
+          ctx.beginPath();
+          ctx.moveTo(2.5, -10.5); ctx.lineTo(-6.5, 1.5); ctx.lineTo(-0.5, 1.5);
+          ctx.lineTo(-2.5, 10.5); ctx.lineTo(6.5, -2); ctx.lineTo(0.5, -2);
+          ctx.closePath();
+          ctx.fill();
+          break;
+      }
+    }
+
+    function drawPowerupBadge(key, x, y, r, bob) {
+      const pu = POWERUPS[key];
+      ctx.save();
+      ctx.translate(x, y + bob);
+      ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 1.9);
+      g.addColorStop(0, pu.color);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.9, 0, TAU);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#20110c';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = pu.color;
+      ctx.lineWidth = r < 10 ? 1.5 : 2.5;
+      ctx.stroke();
+      ctx.scale(r * 0.066, r * 0.066);
+      drawIcon(key, pu.color);
+      ctx.restore();
+    }
+
+    function drawItem() {
+      if (item) drawItemAt(item, 1);
+      for (const pad of pads) {
+        if (mode !== 'playground') break;
+        if (pad.on) drawItemAt(pad, 1);
+        else {
+          // empty pedestal with a refill ring
+          ctx.save();
+          ctx.strokeStyle = POWERUPS[pad.key].color;
+          ctx.globalAlpha = 0.35;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(pad.x, pad.y, 13, -Math.PI / 2, -Math.PI / 2 + TAU * (1 - pad.t / PG_ITEM_BACK));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    function drawItemAt(it) {
+      const pop = Math.min(1, it.age * 4);
+      ctx.save();
+      ctx.strokeStyle = POWERUPS[it.key].color;
+      ctx.globalAlpha = 0.35 * pop;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 6]);
+      ctx.lineDashOffset = -time * 20;
+      ctx.beginPath();
+      ctx.arc(it.x, it.y, 22, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+      drawPowerupBadge(it.key, it.x, it.y, 14 * pop, Math.sin(time * 3 + it.x * 0.05) * 2.5);
     }
 
     function drawLava() {
@@ -2177,7 +2991,7 @@
     }
 
     function drawMines() {
-      for (const m of mines) {
+      for (const m of ghostMines.length ? [...mines, ...ghostMines] : mines) {
         ctx.save();
         ctx.translate(m.x, m.y);
         ctx.fillStyle = 'rgba(40,10,0,0.35)';
@@ -2214,9 +3028,23 @@
         ctx.save();
         ctx.translate(b.x, b.y);
         ctx.rotate(Math.atan2(b.vy, b.vx));
-        if (b.rocket) {
+        if (b.kind === SHELL.drill) {
+          ctx.fillStyle = 'rgba(0,0,0,0.25)';
+          ctx.beginPath();
+          ctx.ellipse(2, 3, 7, 4, 0, 0, TAU);
+          ctx.fill();
+          ctx.fillStyle = '#5c4033';
+          ctx.beginPath();
+          ctx.ellipse(-1, 0, 6, 4, 0, 0, TAU);
+          ctx.fill();
+          ctx.fillStyle = POWERUPS.drill.color;
+          ctx.beginPath();
+          ctx.moveTo(3, -4); ctx.lineTo(10, 0); ctx.lineTo(3, 4);
+          ctx.closePath();
+          ctx.fill();
+        } else if (b.rocket) {
           ctx.globalCompositeOperation = 'lighter';
-          ctx.fillStyle = 'rgba(255,140,40,0.35)';
+          ctx.fillStyle = b.kind === SHELL.bounce ? 'rgba(138,201,38,0.45)' : b.kind === SHELL.homing ? 'rgba(239,35,60,0.45)' : 'rgba(255,140,40,0.35)';
           ctx.beginPath();
           ctx.arc(0, 0, 10, 0, TAU);
           ctx.fill();
@@ -2278,6 +3106,12 @@
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size, 0, TAU);
           ctx.fill();
+        } else if (p.kind === 'label') {
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = Math.min(1, 2.5 * (1 - k));
+          text(p.text, p.x, p.y, p.size, 'center', p.color, 800);
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'lighter';
         } else if (p.kind === 'ring') {
           ctx.strokeStyle = `rgba(255, 200, 120, ${0.7 * (1 - k)})`;
           ctx.lineWidth = 3 * (1 - k) + 1;
@@ -2347,7 +3181,10 @@
         drawTank(ctx, W / 2 - 70, 21, 0, 0, TYPES.player, 1, 0, 0.55);
         text(`${vs.wins[0]}  :  ${vs.wins[1]}`, W / 2, 21, 18, 'center', '#fff', 800);
         drawTank(ctx, W / 2 + 70, 21, 0, Math.PI, TYPES.player2, 1, 0, 0.55);
-        text(`FIRST TO ${VS_TARGET}`, W - 18, 21, 12, 'right', '#ffd9b0');
+        text('BEST OF 3', W - 18, 21, 12, 'right', '#ffd9b0');
+      } else if (mode === 'playground') {
+        text('PLAYGROUND', 18, 21, 15);
+        text('Drive over the items to try them · the targets come back', W / 2, 21, 12, 'center', '#ffd9b0', 600);
       } else {
         const label = mission > CAMPAIGN_LENGTH ? `MISSION ${mission} · ENDLESS` : `MISSION ${mission} / ${CAMPAIGN_LENGTH}`;
         text(label, 18, 21, 15);
@@ -2375,13 +3212,13 @@
         const multi = humans().length > 1;
         text(multi ? `P${p.pid + 1}` : 'SHELLS', ax, H - 20, 12, 'left', multi ? p.def.color : '#ffd9b0', 800);
         const bx = ax + (multi ? 30 : 64);
-        const free = p.def.bullets - p.bulletsOut;
-        for (let i = 0; i < p.def.bullets; i++) {
-          ctx.fillStyle = i < free ? '#dbe8ff' : 'rgba(255,255,255,0.15)';
+        const cap = maxShells(p), free = cap - p.bulletsOut;
+        for (let i = 0; i < cap; i++) {
+          ctx.fillStyle = i < free ? (i >= p.def.bullets ? POWERUPS.ammo.color : '#dbe8ff') : 'rgba(255,255,255,0.15)';
           roundRect(ctx, bx + i * 14, H - 26, 8, 13, 3);
           ctx.fill();
         }
-        const mx0 = bx + p.def.bullets * 14 + 14;
+        const mx0 = bx + cap * 14 + 14;
         const freeM = p.def.mines - p.minesOut;
         for (let i = 0; i < p.def.mines; i++) {
           ctx.beginPath();
@@ -2389,17 +3226,42 @@
           ctx.fillStyle = i < freeM ? '#ff3b30' : 'rgba(255,255,255,0.15)';
           ctx.fill();
         }
+        // active power-ups above the ammo bar
+        const act = [];
+        if (p.weapon) act.push([p.weapon, `${POWERUPS[p.weapon].name} ×${p.shots}`]);
+        if (p.shield) act.push(['shield', 'SHIELD']);
+        if (p.turboT > 0) act.push(['turbo', `TURBO ${Math.ceil(p.turboT)}s`]);
+        if (p.ammoT > 0) act.push(['ammo', `AMMO ${Math.ceil(p.ammoT)}s`]);
+        act.forEach(([key, label], i) => {
+          const y = H - 46 - i * 20;
+          drawPowerupBadge(key, ax + 8, y, 8, 0);
+          text(label, ax + 22, y, 11, 'left', POWERUPS[key].color, 800);
+        });
         ax += 230;
       }
+      if (mode === 'playground') text('1–9 power-ups · R refill items · 0 clear', W / 2, H - 20, 11, 'center', '#ffd166', 800);
+      else if (testMode) text('TEST MODE · 1–9 power-ups · R spawn item · 0 clear', W / 2, H - 20, 11, 'center', '#ffd166', 800);
       const net = role === 'host' ? 'ONLINE · HOST   ·   ' : role === 'guest' ? 'ONLINE · GUEST   ·   ' : '';
-      const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}P / ESC pause   ·   M sound ${Sfx.muted ? 'off' : 'on'}`;
-      if (hint) text(hint, W - 18, H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
+      const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}P / ESC pause`;
+      if (hint) text(hint, W - (touchMode ? 18 : 58), H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
+    }
+
+    // Enemy types destroyed in this mission, with counts.
+    function destroyedList() {
+      const list = role === 'guest'
+        ? tanks.filter(t => t.team === 1).map(t => t.type)
+        : spawns.filter(sp => sp.pid === undefined).map(sp => sp.type);
+      const counts = {};
+      for (const k of list) counts[k] = (counts[k] || 0) + 1;
+      return ENEMY_KEYS.filter(k => counts[k]).map(k => [k, counts[k]]);
     }
 
     function drawBanner() {
-      let title = null, sub = null, icons = null, color = '#fff';
+      let title = null, sub = null, icons = null, color = '#fff', kills = null;
       if (state === 'intro') {
-        if (mode === 'versus') {
+        if (mode === 'playground') {
+          title = 'PLAYGROUND';
+        } else if (mode === 'versus') {
           title = `ROUND ${vs.round}`;
           sub = `Player 1  ${vs.wins[0]} : ${vs.wins[1]}  Player 2`;
         } else {
@@ -2411,9 +3273,10 @@
       } else if (state === 'clear') {
         title = 'MISSION CLEAR';
         sub = demo ? null : `+${fmt(lastGain)} points`;
+        if (!demo) kills = destroyedList();
       } else if (state === 'dead') {
         title = demo ? 'ROVER DOWN' : mode === 'coop' ? 'MISSION FAILED' : 'TANK DESTROYED';
-        sub = demo ? null : (lives > 0 ? `${lives} ${lives === 1 ? 'life' : 'lives'} left` : 'No lives left');
+        sub = demo ? null : mode === 'playground' ? 'Back in a moment…' : (lives > 0 ? `${lives} ${lives === 1 ? 'life' : 'lives'} left` : 'No lives left');
       } else if (state === 'roundEnd') {
         const w = vs.roundWinner;
         title = w >= 0 ? `PLAYER ${w + 1} SCORES` : 'DRAW';
@@ -2423,6 +3286,7 @@
       if (!title) return;
       if (state !== 'intro' && stateT < 0.6) return;
       const t = state === 'intro' ? stateT : stateT - 0.6;
+      if (kills && kills.length) { drawClearBanner(title, sub, kills, t); return; }
       const bandH = icons ? 150 : 110;
       ctx.save();
       ctx.globalAlpha = clamp(t * 4, 0, 1);
@@ -2438,6 +3302,34 @@
         const n = icons.length, gap = 44, x0 = W / 2 - (n - 1) * gap / 2;
         icons.forEach((e, i) => drawTank(ctx, x0 + i * gap, H / 2 + 46, 0, -Math.PI / 2, e.def, 1, 0, 0.8));
       }
+      ctx.restore();
+    }
+
+    function drawClearBanner(title, sub, kills, t) {
+      const bandH = 230, top = H / 2 - bandH / 2;
+      ctx.save();
+      ctx.globalAlpha = clamp(t * 4, 0, 1);
+      ctx.fillStyle = 'rgba(25, 8, 4, 0.78)';
+      ctx.fillRect(0, top, W, bandH);
+      ctx.fillStyle = '#ffb703';
+      ctx.fillRect(0, top, W, 3);
+      ctx.fillRect(0, top + bandH - 3, W, 3);
+      text(title, W / 2, top + 42, 40, 'center', '#fff', 800);
+      if (sub) text(sub, W / 2, top + 78, 16, 'center', '#ffd9b0', 600);
+      text('DESTROYED', W / 2, top + 108, 11, 'center', 'rgba(255,217,176,0.7)', 800);
+      const gap = Math.min(96, (W - 120) / kills.length), x0 = W / 2 - (kills.length - 1) * gap / 2;
+      kills.forEach(([k, n], i) => {
+        // tanks pop in one after another
+        const pop = clamp((t - 0.25 - i * 0.12) * 5, 0, 1);
+        if (pop <= 0) return;
+        const x = x0 + i * gap, y = top + 145;
+        ctx.globalAlpha = pop;
+        drawTank(ctx, x, y, 0, -Math.PI / 2, TYPES[k], 1, 0, 0.75 + 0.25 * pop);
+        text(`× ${n}`, x, y + 32, 14, 'center', '#fff', 800);
+        text(TYPES[k].name, x, y + 50, 11, 'center', TYPES[k].color, 700);
+      });
+      ctx.globalAlpha = clamp(t * 4, 0, 1);
+      if (role !== 'guest' && t > 0.9) text(touchMode ? 'Tap to continue' : 'Click to continue', W / 2, top + bandH - 14, 10, 'center', 'rgba(255,230,210,0.55)', 600);
       ctx.restore();
     }
 
@@ -2501,12 +3393,15 @@
       const notice = ui.notice ? `<p class="vt-notice">${esc(ui.notice)}</p>` : '';
       const err = ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : '';
       switch (ui.view) {
-        case 'coop':
-          return `<h2>LOCAL CO-OP</h2><p class="vt-sub">Two tanks, one campaign, shared lives.</p>${controlsHtml()}
-            <div class="vt-btns">${btn('coop-start', 'Start · Mission 1')}${ccp > 1 ? btn('coop-continue', `Continue · Mission ${ccp}`) : ''}${btn('back', 'Back')}</div>`;
-        case 'versus':
-          return `<h2>LOCAL VERSUS</h2><p class="vt-sub">One arena, two tanks. First to ${VS_TARGET} round wins.</p>${controlsHtml()}
-            <div class="vt-btns">${btn('vs-start', 'Start')}${btn('back', 'Back')}</div>`;
+        case 'local':
+          return `<h2>LOCAL</h2><p class="vt-sub">Two players, one keyboard.</p>
+            <div class="vt-modes">
+              <div><b>Co-op</b><p class="vt-small">Two tanks, one campaign, shared lives.</p>
+                <div class="vt-btns">${btn('coop-start', 'Co-op · Mission 1')}${ccp > 1 ? btn('coop-continue', `Co-op · Mission ${ccp}`) : ''}</div></div>
+              <div><b>Versus</b><p class="vt-small">One arena, best of three rounds.</p>
+                <div class="vt-btns">${btn('vs-start', 'Versus')}</div></div>
+            </div>${controlsHtml()}
+            <div class="vt-btns">${btn('back', 'Back')}</div>`;
         case 'online':
           return `<h2>ONLINE</h2><p class="vt-sub">Co-op or versus with a friend, browser to browser.</p>
             <div class="vt-btns">${btn('host', 'Host a game')}${btn('join-view', 'Join a game')}${btn('back', 'Back')}</div>`;
@@ -2530,16 +3425,16 @@
             return `<h2>VENUS TANKS</h2>${notice}
               <div class="vt-btns vt-grid">
                 ${btn('solo', 'Solo')}${cp > 1 ? btn('solo-continue', `Solo · Mission ${cp}`) : ''}
-                ${btn('view-online', 'Online')}${btn('view-board', 'Leaderboard')}
-                ${fsButton()}
+                ${btn('view-online', 'Online')}${btn('playground', 'Playground')}
+                ${btn('view-board', 'Leaderboard')}${fsButton()}
               </div>
               <p class="vt-small">Left thumb drives · right thumb aims, let go to fire · MINE button lays a mine</p>`;
           }
           return `<h2>VENUS TANKS</h2><p class="vt-sub">Ricochet tank battles on the surface of Venus</p>${notice}
             <div class="vt-btns vt-grid">
               ${btn('solo', 'Solo')}${cp > 1 ? btn('solo-continue', `Solo · Mission ${cp}`) : ''}
-              ${btn('view-coop', 'Local co-op')}${btn('view-versus', 'Local versus')}
-              ${btn('view-online', 'Online')}${btn('view-board', 'Leaderboard')}
+              ${btn('view-local', 'Local')}${btn('view-online', 'Online')}
+              ${btn('playground', 'Playground')}${btn('view-board', 'Leaderboard')}
             </div>
             <div class="vt-keys">${P1_KEYS}<span><kbd>P</kbd> pause</span></div>`;
       }
@@ -2559,7 +3454,9 @@
           return `<h2>PAUSED</h2><div class="vt-btns">${btn('resume', 'Resume')}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
         case 'over': {
           let submit = '';
-          if (!guest && score > 0) {
+          if (testMode) {
+            submit = '<p class="vt-small">Test mode: this run is not saved to the leaderboard.</p>';
+          } else if (!guest && score > 0) {
             if (ui.submitted) submit = boardHtml();
             else submit = `<div class="vt-submit"><input data-field="name" maxlength="16" placeholder="Your name" value="${esc(ui.name)}">${btn('submit', ui.submitting ? 'Saving…' : 'Submit score')}</div>`;
           }
@@ -2623,7 +3520,7 @@
       const btnDown = (sel, fn) => touchUI.querySelector(sel).addEventListener('pointerdown', e => {
         e.preventDefault();
         e.stopPropagation();
-        Sfx.unlock();
+        unlockAudio();
         fn();
       });
       btnDown('.vt-tbtn-mine', () => { if (state === 'play') pressMine(localPid()); });
@@ -2658,7 +3555,7 @@
     function onTouchDown(e) {
       if (e.pointerType === 'mouse') return;
       e.preventDefault();
-      Sfx.unlock();
+      unlockAudio();
       const r = touchUI.getBoundingClientRect();
       const kind = e.clientX - r.left < r.width / 2 ? 'move' : 'aim';
       if ([...touchPointers.values()].some(p => p.kind === kind)) return;
@@ -2699,11 +3596,60 @@
         // fire when the aim stick is released after aiming, or on a quick tap
         if (state === 'play' && (p.moved || performance.now() - p.t0 < 300)) pressFire(localPid());
         if (state === 'intro' && role !== 'guest' && !p.moved) setState('play');
+        if (state === 'clear' && role !== 'guest' && !p.moved && stateT > 1.5) stateT = CLEAR_TIME;
       }
       resetSticks();
     }
 
+    let volUI = null, lastPointer = 'mouse';
+    function buildVolumeUI() {
+      if (demo || !wrap || volUI) return;
+      volUI = document.createElement('div');
+      volUI.className = 'vt-vol';
+      volUI.innerHTML = `
+        <button class="vt-vol-btn" type="button" aria-label="Sound on/off">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="vt-spk" d="M4 9h4l5-4v14l-5-4H4z"/>
+          <path class="vt-w1" d="M16 9.5a3.5 3.5 0 0 1 0 5"/><path class="vt-w2" d="M18.5 7a7 7 0 0 1 0 10"/>
+          <path class="vt-x" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+        </button>
+        <input class="vt-vol-range" type="range" min="0" max="100" step="1" aria-label="Volume">`;
+      wrap.appendChild(volUI);
+      const btnEl = volUI.querySelector('button'), range = volUI.querySelector('input');
+      volUI.addEventListener('pointerdown', e => { lastPointer = e.pointerType; e.stopPropagation(); });
+      btnEl.addEventListener('click', () => {
+        unlockAudio();
+        // on touch screens the first tap only unfolds the slider
+        if (lastPointer === 'touch' && !volUI.classList.contains('vt-open')) { volUI.classList.add('vt-open'); return; }
+        Sfx.muted = !Sfx.muted;
+        if (!Sfx.muted && Sfx.volume < 0.05) Sfx.volume = 0.5;
+        Sfx.applyVolume();
+        syncVolumeUI();
+        persist();
+        btnEl.blur();
+      });
+      range.addEventListener('input', () => {
+        unlockAudio();
+        Sfx.volume = range.value / 100;
+        Sfx.muted = Sfx.volume === 0;
+        Sfx.applyVolume();
+        syncVolumeUI();
+      });
+      // hand the keyboard back to the game once the slider is let go
+      range.addEventListener('change', () => { persist(); range.blur(); });
+      on(window, 'pointerdown', e => { if (volUI && !volUI.contains(e.target)) volUI.classList.remove('vt-open'); });
+      syncVolumeUI();
+    }
+    function syncVolumeUI() {
+      if (!volUI) return;
+      const v = Sfx.muted ? 0 : Sfx.volume;
+      volUI.dataset.level = v === 0 ? '0' : v < 0.5 ? '1' : '2';
+      const range = volUI.querySelector('input');
+      if (document.activeElement !== range) range.value = Math.round(Sfx.muted ? 0 : Sfx.volume * 100);
+      volUI.classList.toggle('vt-vol-hide', touchMode && engaged());
+    }
+
     function syncTouchUI() {
+      syncVolumeUI();
       if (touchMode) buildTouchUI();
       if (!touchUI) return;
       const show = touchMode && engaged();
@@ -2749,12 +3695,12 @@
     }
 
     function act(a) {
-      Sfx.unlock();
+      unlockAudio();
       const guest = role === 'guest', host = role === 'host';
       switch (a) {
         case 'solo': save.checkpoint = 1; persist(); startCampaign('solo', 1); break;
         case 'solo-continue': startCampaign('solo', save.checkpoint || 1); break;
-        case 'view-coop': case 'view-versus': case 'view-online': case 'view-board':
+        case 'view-local': case 'view-online': case 'view-board':
           ui.view = a.slice(5); ui.notice = ''; ui.error = '';
           if (ui.view === 'board') loadBoard(ui.boardMode); else updateOverlay();
           break;
@@ -2762,6 +3708,7 @@
         case 'coop-start': case 'lobby-coop': startCampaign('coop', 1); break;
         case 'coop-continue': case 'lobby-coop-continue': startCampaign('coop', save.coopCheckpoint || 1); break;
         case 'vs-start': case 'lobby-vs': case 'rematch': startVersus(); break;
+        case 'playground': startPlayground(); break;
         case 'host':
           ui.view = 'host'; ui.code = ''; ui.error = ''; ui.net = 'creating';
           updateOverlay();
@@ -2833,9 +3780,16 @@
         const code = e.code;
         const two = local2P();
         const me = inputs[localPid()];
-        if (PRIMARY[code]) { me[PRIMARY[code]] = down; return; }
+        if (PRIMARY[code]) {
+          const was = me[PRIMARY[code]];
+          me[PRIMARY[code]] = down;
+          if (role === 'guest' && was !== down) sendInputNow();
+          return;
+        }
         if (ARROWS[code]) {
-          (two ? inputs[1] : me)[ARROWS[code]] = down;
+          const target = two ? inputs[1] : me, was = target[ARROWS[code]];
+          target[ARROWS[code]] = down;
+          if (role === 'guest' && was !== down) sendInputNow();
           if (engaged()) e.preventDefault();
           return;
         }
@@ -2859,10 +3813,20 @@
           return;
         }
         if (!down) return;
+        if ((testMode || mode === 'playground') && role !== 'guest' && state === 'play' && (/^Digit[0-9]$/.test(code) || code === 'KeyR')) {
+          const n = code === 'KeyR' ? -1 : +code.slice(5), p = players[0];
+          if (n >= 1 && n <= POWERUP_KEYS.length && p && p.alive) givePowerup(p, POWERUP_KEYS[n - 1]);
+          else if (n === -1 && mode === 'playground') for (const pad of pads) { pad.on = true; pad.age = 0; }
+          else if (n === -1) spawnItem();
+          else if (n === 0 && p) { p.weapon = null; p.shots = 0; p.shield = false; p.turboT = 0; p.ammoT = 0; }
+          return;
+        }
         if (code === 'KeyP' || code === 'Escape') {
           if (state === 'paused' || engaged()) { e.preventDefault(); togglePause(); }
         } else if (code === 'KeyM' && state !== 'menu') {
           Sfx.muted = !Sfx.muted;
+          Sfx.applyVolume();
+          syncVolumeUI();
           persist();
         }
       };
@@ -2914,8 +3878,9 @@
       on(canvas, 'mouseleave', () => { inputs[localPid()].mouseIn = false; });
       on(canvas, 'mousedown', e => {
         mousePos(e);
-        Sfx.unlock();
+        unlockAudio();
         if (state === 'intro' && e.button === 0 && role !== 'guest') { setState('play'); return; }
+        if (state === 'clear' && e.button === 0 && role !== 'guest' && stateT > 1.5) { stateT = CLEAR_TIME; return; }
         if (state !== 'play') return;
         if (e.button === 0) pressFire(localPid());
         if (e.button === 2) pressMine(localPid());
@@ -2961,12 +3926,14 @@
         if (steps === 8) acc = 0;
         if (role === 'host') {
           snapT -= dt;
-          if (snapT <= 0) { snapT = SNAP_RATE; Net.send(snapshot()); }
+          // answer a guest's shot or mine in this frame instead of at the next regular snapshot
+          if (snapT <= 0 || (netUrgent && steps > 0)) { snapT = SNAP_RATE; netUrgent = false; Net.send(snapshot()); }
         }
       }
       render();
     }
 
+    buildVolumeUI();
     if (demo) {
       loadMission(1 + Math.floor(Math.random() * 14));
       setState('intro');
@@ -2981,13 +3948,29 @@
         running = false;
         cancelAnimationFrame(rafId);
         for (const [t, type, fn, o] of listeners) t.removeEventListener(type, fn, o);
-        if (!demo) Net.close();
+        if (!demo) { Net.close(); Sfx.musicOff(true); }
+        if (volUI) volUI.remove();
       },
       // debugging / testing helpers
       get state() { return state; },
       get mission() { return mission; },
       get score() { return score; },
       get tanks() { return tanks; },
+      get item() { return item; },
+      get pads() { return pads; },
+      get sfx() { return Sfx; },
+      get net() { return Net; },
+      get netClock() { return { clockOff, lastSnapQ, INTERP_MS }; },
+      guestTick(dt) { if (role === 'guest') guestUpdate(dt); },
+      buddyTest(pid = 0) { return players[pid] && spawnBuddy(players[pid]); },
+      get mode() { return mode; },
+      tile(x, y) { return ['empty', 'wall', 'crate', 'lava'][tileAtPx(x, y)]; },
+      get bullets() { return bullets; },
+      get mines() { return mines; },
+      get ghostMines() { return ghostMines; },
+      get role() { return role; },
+      give(key, pid = 0) { if (players[pid]) givePowerup(players[pid], key); },
+      spawnItem(key) { return spawnItem(key); },
       warp(n) { lives = 3; loadMission(n); setState('intro'); },
       start(m) { if (m === 'versus') startVersus(); else startCampaign(m || 'solo', 1); },
       simulate(seconds) {

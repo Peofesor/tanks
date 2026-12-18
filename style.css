@@ -271,6 +271,109 @@ body {
     margin-top: 6px;
 }
 
+.vt-modes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin: 12px 0 4px;
+}
+
+.vt-modes > div {
+    padding: 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.vt-modes .vt-small {
+    margin: 4px 0 10px;
+}
+
+.vt-modes .vt-btns {
+    margin: 0;
+    flex-direction: column;
+}
+
+/* volume: speaker icon in the bottom-right corner, the slider unfolds on hover */
+.vt-vol {
+    position: absolute;
+    right: 1%;
+    bottom: 0.7%;
+    z-index: 4;
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 4px;
+    border-radius: 999px;
+    transition: background 0.2s;
+}
+
+.vt-vol:hover,
+.vt-vol.vt-open {
+    background: rgba(25, 8, 4, 0.85);
+}
+
+.vt-vol.vt-vol-hide {
+    display: none;
+}
+
+.vt-vol-btn {
+    width: 28px;
+    height: 28px;
+    padding: 3px;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    color: rgba(255, 230, 210, 0.85);
+}
+
+.vt-vol-btn:hover {
+    color: #ffb703;
+}
+
+.vt-vol-btn svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.vt-vol-btn .vt-spk {
+    fill: currentColor;
+}
+
+.vt-vol .vt-x,
+.vt-vol[data-level='0'] .vt-w1,
+.vt-vol[data-level='0'] .vt-w2,
+.vt-vol[data-level='1'] .vt-w2 {
+    display: none;
+}
+
+.vt-vol[data-level='0'] .vt-x {
+    display: inline;
+}
+
+.vt-vol-range {
+    width: 0;
+    opacity: 0;
+    margin: 0;
+    accent-color: #ffb703;
+    cursor: pointer;
+    transition: width 0.2s, opacity 0.2s;
+}
+
+.vt-vol:hover .vt-vol-range,
+.vt-vol.vt-open .vt-vol-range,
+.vt-vol-range:focus {
+    width: 90px;
+    opacity: 1;
+    margin-left: 8px;
+}
+
 .vt-submit {
     display: flex;
     gap: 8px;
