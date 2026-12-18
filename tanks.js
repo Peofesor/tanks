@@ -54,6 +54,16 @@
       speed: 140, bodyTurn: 11, bullets: 5, bounces: 1, bulletSpeed: 280, fireCd: 0.1, mines: 2,
       turretTurn: 5, behave: 'kite', prefer: 240, bank: 1, predict: 0.6, dodge: 0.8, think: 1.2, jitter: 0.03,
     },
+    player3: {
+      name: 'Player 3', color: '#ff8c1a', dark: '#a85200',
+      speed: 140, bodyTurn: 11, bullets: 5, bounces: 1, bulletSpeed: 280, fireCd: 0.1, mines: 2,
+      turretTurn: 5, behave: 'kite', prefer: 240, bank: 1, predict: 0.6, dodge: 0.8, think: 1.2, jitter: 0.03,
+    },
+    player4: {
+      name: 'Player 4', color: '#00d9ff', dark: '#00809a',
+      speed: 140, bodyTurn: 11, bullets: 5, bounces: 1, bulletSpeed: 280, fireCd: 0.1, mines: 2,
+      turretTurn: 5, behave: 'kite', prefer: 240, bank: 1, predict: 0.6, dodge: 0.8, think: 1.2, jitter: 0.03,
+    },
     // the buddy-turret power-up: a friendly gun that can't move, one per player colour
     buddy: {
       name: 'Buddy', color: '#7fb8ff', dark: '#2a5fae', speed: 0, turretTurn: 3,
@@ -62,6 +72,16 @@
     },
     buddy2: {
       name: 'Buddy', color: '#ff9fcf', dark: '#a3175f', speed: 0, turretTurn: 3,
+      bullets: 2, bounces: 1, bulletSpeed: 300, fireCd: 1.1, mines: 0,
+      behave: 'static', bank: 1, predict: 0.5, dodge: 0, think: 1, jitter: 0.03,
+    },
+    buddy3: {
+      name: 'Buddy', color: '#ffb366', dark: '#a85200', speed: 0, turretTurn: 3,
+      bullets: 2, bounces: 1, bulletSpeed: 300, fireCd: 1.1, mines: 0,
+      behave: 'static', bank: 1, predict: 0.5, dodge: 0, think: 1, jitter: 0.03,
+    },
+    buddy4: {
+      name: 'Buddy', color: '#7febff', dark: '#00809a', speed: 0, turretTurn: 3,
       bullets: 2, bounces: 1, bulletSpeed: 300, fireCd: 1.1, mines: 0,
       behave: 'static', bank: 1, predict: 0.5, dodge: 0, think: 1, jitter: 0.03,
     },
@@ -121,7 +141,10 @@
     },
   };
   const ENEMY_KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
-  const TYPE_KEYS = ['player', 'player2', ...ENEMY_KEYS, 'buddy', 'buddy2'];   // index <-> key for network snapshots
+  const MAX_PLAYERS = 4;                // online; local play is one or two
+  const PLAYER_TYPES = ['player', 'player2', 'player3', 'player4'];
+  const BUDDY_TYPES = ['buddy', 'buddy2', 'buddy3', 'buddy4'];
+  const TYPE_KEYS = ['player', 'player2', ...ENEMY_KEYS, 'buddy', 'buddy2', 'player3', 'player4', 'buddy3', 'buddy4'];   // index <-> key for network snapshots
   const TYPE_INDEX = Object.fromEntries(TYPE_KEYS.map((k, i) => [k, i]));
   const KILL_POINTS = { a: 100, b: 150, c: 200, d: 250, e: 300, f: 400, g: 500, h: 600, i: 1000 };
 
@@ -970,7 +993,11 @@
   // ------------------------------------------------------------------
   const Net = {
     peer: null,
-    conn: null,
+    conn: null,           // guest: the connection to the host
+    conns: new Map(),     // host: pid -> connection to that guest
+    onJoin: null,         // host: () => free pid for a new guest, or -1 to turn it away
+    seen: new Map(),      // host: pid -> when we last heard from that guest
+    watch: 0, alive: 0,
     onData: null,
     onStatus: null,
     stats: null,          // set to [] in tests to record traffic: [dir, Date.now(), bytes, type]
@@ -1006,6 +1033,44 @@
       c.on('close', () => { if (this.conn === c) { this.conn = null; this.status('closed'); } });
       c.on('error', () => { /* close follows */ });
     },
+    // Host: a guest's connection opened. It gets a player slot or is turned away.
+    admit(c) {
+      const pid = this.onJoin ? this.onJoin() : -1;
+      if (pid < 0) {
+        try { c.send({ t: 'full' }); } catch (e) { /* ignore */ }
+        setTimeout(() => { try { c.close(); } catch (e) { /* ignore */ } }, 400);
+        return;
+      }
+      this.conns.set(pid, c);
+      this.seen.set(pid, Date.now());
+      c.on('data', d => {
+        if (this.conns.get(pid) !== c) return;
+        this.seen.set(pid, Date.now());
+        if (d.t === 'bye') { this.drop(pid); return; }
+        if (d.t === 'ka') return;
+        if (this.stats) this.stats.push(['in', Date.now(), JSON.stringify(d).length, d.t, pid]);
+        if (this.onData) this.onData(d, pid);
+      });
+      c.on('close', () => { if (this.conns.get(pid) === c) this.drop(pid); });
+      c.on('iceStateChanged', st => { if ((st === 'failed' || st === 'closed') && this.conns.get(pid) === c) this.drop(pid); });
+      c.on('error', () => { /* close follows */ });
+      // a closed tab does not always close the WebRTC channel: guests send a sign of life
+      // every second, and one that stays quiet for 10 s is let go
+      if (!this.watch) {
+        this.watch = setInterval(() => {
+          for (const [p, t] of this.seen) if (Date.now() - t > 10000) this.drop(p);
+        }, 2000);
+      }
+      this.status('joined', pid);
+    },
+    drop(pid) {
+      const c = this.conns.get(pid);
+      this.seen.delete(pid);
+      if (!c) return;
+      this.conns.delete(pid);
+      try { c.close(); } catch (e) { /* ignore */ }
+      this.status('left', pid);
+    },
     // Keeps the connection to the PeerJS server alive (sleeping laptops, Wi-Fi hiccups).
     keepAlive(peer) {
       peer.on('disconnected', () => {
@@ -1020,14 +1085,12 @@
       const peer = new window.Peer(PEER_PREFIX + code, { debug: 0 });
       this.peer = peer;
       this.keepAlive(peer);
-      peer.on('open', () => { if (this.peer === peer && !this.conn) this.status('waiting', code); });
+      peer.on('open', () => { if (this.peer === peer && !this.conns.size) this.status('waiting', code); });
       peer.on('connection', c => {
         if (this.peer !== peer) return;
-        if (this.conn) { c.on('open', () => c.close()); return; }   // room is full
         c.on('open', () => {
-          if (this.peer !== peer || this.conn) { c.close(); return; }
-          this.attach(c);
-          this.status('connected');
+          if (this.peer !== peer) { c.close(); return; }
+          this.admit(c);
         });
       });
       peer.on('error', e => {
@@ -1037,7 +1100,7 @@
         // network blocked it). The room stays open for the next attempt.
         if (e.type === 'peer-unavailable' || e.type === 'negotiation-failed' || e.type === 'webrtc') return;
         if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' || e.type === 'socket-closed' || e.type === 'disconnected') {
-          if (this.conn) return;   // the game itself runs peer-to-peer and keeps going
+          if (this.conns.size) return;   // the game itself runs peer-to-peer and keeps going
           this.status('error', 'Lost the connection to the matchmaking server. Check your internet and host again.');
           return;
         }
@@ -1070,6 +1133,8 @@
           clearTimeout(timer);
           if (this.peer !== peer) { c.close(); return; }
           this.attach(c);
+          clearInterval(this.alive);
+          this.alive = setInterval(() => { if (this.conn && this.conn.open) this.conn.send({ t: 'ka' }); }, 1000);
           this.status('connected');
         });
         c.on('close', () => { if (this.conn !== c && this.peer === peer) fail('The host closed the game.'); });
@@ -1082,14 +1147,27 @@
         else fail('Connection error (' + e.type + ').');
       });
     },
+    // guest: to the host; host: to every guest
     send(d) {
       if (this.stats) this.stats.push(['out', Date.now(), JSON.stringify(d).length, d.t]);
       if (this.conn && this.conn.open) this.conn.send(d);
+      for (const c of this.conns.values()) if (c.open) c.send(d);
+    },
+    sendTo(pid, d) {
+      const c = this.conns.get(pid);
+      if (c && c.open) c.send(d);
     },
     close() {
-      const c = this.conn, p = this.peer;
+      const c = this.conn, p = this.peer, guests = [...this.conns.values()];
+      try { if (c && c.open) c.send({ t: 'bye' }); } catch (e) { /* ignore */ }
+      clearInterval(this.watch);
+      clearInterval(this.alive);
+      this.watch = this.alive = 0;
+      this.seen.clear();
       this.conn = null;
       this.peer = null;
+      this.conns.clear();
+      for (const g of guests) { try { g.close(); } catch (e) { /* ignore */ } }
       try { if (c) c.close(); } catch (e) { /* ignore */ }
       try { if (p) p.destroy(); } catch (e) { /* ignore */ }
     },
@@ -1103,7 +1181,8 @@
     const overlay = opts.overlay || null;
     const board = makeBoard(opts.leaderboard);
     const ctx = canvas.getContext('2d');
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // pixels per game unit: follows how large the canvas is shown (see fitResolution)
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = W * dpr;
     canvas.height = H * dpr;
 
@@ -1136,12 +1215,17 @@
     let spawns = [], killedSpawns = new Set(), levelId = 0, gridVer = 0, sentGridVer = -1;
     let shake = 0, lastGain = 0, attempts = 0, missionTime = 0;
     let stats = { kills: {}, from: 1, runTime: 0 };
-    let vs = { round: 1, wins: [0, 0], roundWinner: -1, order: 0, endT: 0 };
+    let vs = { round: 1, wins: [0, 0, 0, 0], roundWinner: -1, order: 0, endT: 0 };
+    let activePids = [0];                    // the players taking part in this game
+    let myPid = 0;                           // guest: our slot, as the host assigned it
+    // host: who sits in which slot of the online lobby; slot 0 is the host
+    const lobby = { slots: [true, false, false, false], ready: [true, false, false, false], mode: 'coop' };
+    let lastInputQs = [-1, -1, -1, -1], readyQs = [-1, -1, -1, -1], readySeq = 0;
     let running = true, visible = true, rafId = 0, nextTankId = 1, prevState = 'play';
     let netEvents = [], snapT = 0, inputSendT = 0, guestRecvT = 0;
     let item = null, itemT = ITEM_FIRST;     // the power-up waiting on the map
     let netUrgent = false;                   // host: a fire/mine press from the guest wants an answer now
-    let snapSeq = 0, inputSeq = 0, lastSnapQ = -1, lastInputQ = -1, guestGridVer = -1, clockOff = null;
+    let snapSeq = 0, inputSeq = 0, lastSnapQ = -1, guestGridVer = -1, clockOff = null;
     let ghostMines = [];                     // guest: own mines shown before the host confirms them
     let carry = {};                          // pid -> power-ups a player takes into the next mission
     let pads = [], pgDummies = [], pgCrates = [];   // playground: item pedestals, dummies and crates waiting to come back
@@ -1157,10 +1241,10 @@
       aimMode: 'mouse', turnL: false, turnR: false, padX: 0, padY: 0, padAim: null,
       fire: false, mine: false, fireN: 0, mineN: 0, remoteF: 0, remoteM: 0,
     });
-    const inputs = [makeInput(), makeInput()];
+    const inputs = [makeInput(), makeInput(), makeInput(), makeInput()];
     const padPrev = [{}, {}];
 
-    const localPid = () => (role === 'guest' ? 1 : 0);
+    const localPid = () => (role === 'guest' ? myPid : 0);
     const local2P = () => role === 'local' && !demo && (mode === 'coop' || mode === 'versus');
     const humans = () => players.filter(Boolean);
 
@@ -1193,16 +1277,41 @@
       gridVer++;
     }
 
-    function addP2Spawn() {
+    const freeSpawnTile = (c, r) => c >= 1 && r >= 1 && c < COLS - 1 && r < ROWS - 1 && grid[r * COLS + c] === EMPTY &&
+      !spawns.some(s => Math.abs(s.c - c) + Math.abs(s.r - r) < 2);
+
+    // Co-op: the other players line up next to player 1.
+    function addCoopSpawn(pid) {
       const p = spawns.find(s => s.pid === 0);
       if (!p) return;
-      const offsets = [[0, 2], [0, -2], [0, 1], [0, -1], [1, 2], [1, -2], [1, 1], [1, -1], [2, 0], [0, 3], [0, -3], [1, 0]];
+      const offsets = [[0, 2], [0, -2], [2, 0], [2, 2], [2, -2], [0, 3], [0, -3], [3, 0], [1, 2], [1, -2], [0, 4], [0, -4], [2, 3], [2, -3], [4, 0]];
       for (const [dc, dr] of offsets) {
         const c = p.c + dc, r = p.r + dr;
-        if (c < 1 || r < 1 || c >= COLS - 1 || r >= ROWS - 1 || grid[r * COLS + c] !== EMPTY) continue;
-        if (spawns.some(s => s.c === c && s.r === r)) continue;
-        spawns.push({ type: 'player2', pid: 1, c, r });
+        if (!freeSpawnTile(c, r)) continue;
+        spawns.push({ type: PLAYER_TYPES[pid], pid, c, r });
         return;
+      }
+    }
+
+    // Versus arenas are point-symmetric with P and Q in opposite corners; players 3 and 4
+    // take the two other corners (the free tile nearest to the mirrored spot).
+    function addVersusSpawn(pid) {
+      const p = spawns.find(s => s.pid === 0);
+      if (!p) return;
+      const tc = pid === 2 ? COLS - 1 - p.c : p.c, tr = pid === 2 ? p.r : ROWS - 1 - p.r;
+      for (let d = 0; d < 8; d++) {
+        for (let dr = -d; dr <= d; dr++) for (let dc = -d; dc <= d; dc++) {
+          if (Math.max(Math.abs(dc), Math.abs(dr)) !== d || !freeSpawnTile(tc + dc, tr + dr)) continue;
+          spawns.push({ type: PLAYER_TYPES[pid], pid, c: tc + dc, r: tr + dr });
+          return;
+        }
+      }
+    }
+
+    function addPlayerSpawns() {
+      for (const pid of activePids) {
+        if (spawns.some(s => s.pid === pid)) continue;
+        if (mode === 'versus') addVersusSpawn(pid); else addCoopSpawn(pid);
       }
     }
 
@@ -1218,7 +1327,7 @@
     function loadMission(n) {
       mission = n;
       parseMap(n <= CAMPAIGN_LENGTH ? MAPS[n - 1] : generateMap(n));
-      if (mode === 'coop') addP2Spawn();
+      if (mode === 'coop') addPlayerSpawns();
       killedSpawns = new Set();
       attempts = 0;
       newLevelVisuals(n);
@@ -1227,6 +1336,7 @@
 
     function loadArena() {
       parseMap(VS_MAPS[(vs.order + vs.round) % VS_MAPS.length]);
+      addPlayerSpawns();
       newLevelVisuals(100 + vs.round);
       spawnTanks();
     }
@@ -1242,8 +1352,9 @@
       spawns.forEach((s, i) => {
         const x = (s.c + 0.5) * TILE, y = (s.r + 0.5) * TILE;
         if (s.pid !== undefined) {
-          if (s.pid === 1 && mode === 'solo') return;
-          const t = makeTank(s.type, x, y, mode === 'versus' && s.pid === 1 ? 2 : 0);
+          if (!activePids.includes(s.pid)) return;
+          // versus: everyone on their own team (1 is the enemy bots)
+          const t = makeTank(PLAYER_TYPES[s.pid], x, y, mode === 'versus' && s.pid > 0 ? s.pid + 1 : 0);
           t.pid = s.pid;
           t.cool = 0;
           players[s.pid] = t;
@@ -1277,7 +1388,9 @@
     }
 
     // ---------------- static layers ----------------
+    let groundSeed = 1;
     function renderGround(seed) {
+      groundSeed = seed;
       const g = ground.x, rnd = seeded(seed * 7919 + 17);
       const grad = g.createLinearGradient(0, 0, W, H);
       grad.addColorStop(0, '#c9773f');
@@ -1393,7 +1506,7 @@
         case 'w': wreckFx(ev[1], ev[2], ev[3], ev[4]); break;
         case 'c': crateFx(ev[1], ev[2]); break;
         case 'b': Sfx.bounce(); break;
-        case 'n': if (!(role === 'guest' && ev[1] === 1)) Sfx.mine(); break;
+        case 'n': if (!(role === 'guest' && ev[1] === myPid)) Sfx.mine(); break;
         case 'j': if (!(ev[1] && mode !== 'versus' && Sfx.tracks.finish)) Sfx.jingle(!!ev[1]); break;   // the recorded fanfare replaces the synth one
         case 'u': pickupFx(ev[1], ev[2], POWERUP_KEYS[ev[3]]); break;
         case 's': shieldFx(ev[1], ev[2]); break;
@@ -1542,7 +1655,7 @@
       const mx = t.x + ca * 24, my = t.y + sa * 24;
       if (blocksShell(tileAtPx(mx, my)) || !clearLine(t.x, t.y, mx, my)) {
         emit('p', mx - ca * 6, my - sa * 6);
-        if (!t.aiDriven && !(role === 'host' && t.pid === 1)) Sfx.fizzle();
+        if (!t.aiDriven && !(role === 'host' && t.pid > 0)) Sfx.fizzle();
         return false;
       }
       const spec = shotSpec(t);
@@ -1889,7 +2002,7 @@
         }
       }
       if (!spot) return null;
-      const b = makeTank(owner.team === 2 ? 'buddy2' : 'buddy', spot[0], spot[1], owner.team);
+      const b = makeTank(BUDDY_TYPES[owner.pid] || 'buddy', spot[0], spot[1], owner.team);
       b.buddyOf = owner.id;
       b.aiDriven = true;
       b.cool = 0.6;
@@ -2143,12 +2256,12 @@
     }
 
     function pressFire(pid) {
-      if (role === 'guest') { inputs[1].fireN++; sendInputNow(); }
+      if (role === 'guest') { inputs[myPid].fireN++; sendInputNow(); }
       else inputs[pid].fire = true;
     }
     function pressMine(pid) {
       if (role === 'guest') {
-        inputs[1].mineN++;
+        inputs[myPid].mineN++;
         sendInputNow();
         predictMine();
       } else inputs[pid].mine = true;
@@ -2159,7 +2272,7 @@
     }
     // Guest-side preview of a mine, using the same rules the host will apply.
     function predictMine() {
-      const me = players[1];
+      const me = players[myPid];
       if (!me || !me.alive || me.minesOut + ghostMines.length >= me.def.mines) return;
       if ([...mines, ...ghostMines].some(m => hypot(m.x - me.x, m.y - me.y) < 30)) return;
       ghostMines.push({ x: me.x, y: me.y, timer: MINE_FUSE, age: 0, owner: me });
@@ -2173,13 +2286,13 @@
       stateT = 0;
       stateAudio(s, prev);
       if (s === 'over') { ui.submitted = false; ui.submitting = false; ui.error = ''; }
+      if (s === 'lobby' && role === 'host') lobby.ready = lobby.slots.map((_, pid) => pid === 0);
       if (!demo) updateOverlay();
     }
 
     function resetInputs() {
       for (const i of inputs) Object.assign(i, { up: false, down: false, left: false, right: false, turnL: false, turnR: false, fire: false, mine: false, padX: 0, padY: 0, padAim: null });
-      inputs[0].aimMode = touchMode ? 'angle' : 'mouse';
-      inputs[1].aimMode = role === 'local' || touchMode ? 'angle' : 'mouse';
+      inputs.forEach((i, pid) => { i.aimMode = touchMode || (role === 'local' && pid === 1) ? 'angle' : 'mouse'; });
     }
 
     // Called when a mission is cleared: whoever is still alive keeps what they have.
@@ -2206,10 +2319,17 @@
       carry = {};
     }
 
+    // who plays: everyone in the online lobby, else one or two players at this keyboard
+    function pickPlayers(m) {
+      if (role === 'host') activePids = lobby.slots.map((on, pid) => (on ? pid : -1)).filter(pid => pid >= 0);
+      else activePids = m === 'solo' || m === 'playground' ? [0] : [0, 1];
+    }
+
     function startCampaign(m, from) {
       carry = {};
       unlockAudio();
       mode = m;
+      pickPlayers(m);
       lives = 3;
       score = 0;
       stats = { kills: {}, from, runTime: 0 };
@@ -2222,7 +2342,8 @@
     function startVersus() {
       unlockAudio();
       mode = 'versus';
-      vs = { round: 1, wins: [0, 0], roundWinner: -1, order: Math.floor(Math.random() * VS_MAPS.length), endT: 0 };
+      pickPlayers('versus');
+      vs = { round: 1, wins: [0, 0, 0, 0], roundWinner: -1, order: Math.floor(Math.random() * VS_MAPS.length), endT: 0 };
       stats = { kills: {}, from: 1, runTime: 0 };
       resetInputs();
       loadArena();
@@ -2266,6 +2387,7 @@
     function startPlayground() {
       unlockAudio();
       mode = 'playground';
+      activePids = [0];
       lives = 3;
       score = 0;
       stats = { kills: {}, from: 1, runTime: 0 };
@@ -2391,7 +2513,7 @@
           setState('clear');
         }
       } else if (state === 'roundEnd' && stateT > 2.6) {
-        if (vs.wins[0] >= VS_TARGET || vs.wins[1] >= VS_TARGET) { setState('vsover'); return; }
+        if (vs.wins.some(w => w >= VS_TARGET)) { setState('vsover'); return; }
         vs.round++;
         vs.endT = 0;
         loadArena();
@@ -2445,7 +2567,8 @@
     function snapshot() {
       const s = {
         t: 's', q: ++snapSeq, ht: Math.round(performance.now()), lv: levelId, m: mission, mode, st: state, stT: r3(stateT), l: lives, sc: score,
-        g2: lastGain, vs: [vs.round, vs.wins[0], vs.wins[1], vs.roundWinner],
+        g2: lastGain, vs: [vs.round, vs.roundWinner, ...vs.wins],
+        lb: role === 'host' ? [lobby.mode, ...lobby.slots.map((on, pid) => (on ? (lobby.ready[pid] ? 2 : 1) : 0))] : null,
         k: tanks.map(t => [t.id, TYPE_INDEX[t.type], t.team, r1(t.x), r1(t.y), r3(t.body), r3(t.turret), t.alive ? 1 : 0,
           r3(t.cloak), t.bulletsOut, t.minesOut, t.pid === undefined ? -1 : t.pid,
           t.weapon ? POWERUP_KEYS.indexOf(t.weapon) : -1, t.shots, t.shield ? 1 : 0, r1(t.turboT), r1(t.ammoT)]),
@@ -2460,12 +2583,12 @@
       return s;
     }
 
-    function onRemoteInput(d) {
+    function onRemoteInput(d, pid) {
       if (d.q !== undefined) {
-        if (d.q <= lastInputQ) return;          // arrived after a newer one
-        lastInputQ = d.q;
+        if (d.q <= lastInputQs[pid]) return;    // arrived after a newer one
+        lastInputQs[pid] = d.q;
       }
-      const i = inputs[1];
+      const i = inputs[pid];
       i.up = !!d.u; i.down = !!d.d; i.left = !!d.l; i.right = !!d.r;
       i.mx = d.mx; i.my = d.my;
       i.aimMode = d.am ? 'mouse' : 'angle';
@@ -2479,7 +2602,7 @@
 
     // ---------------- online: guest side ----------------
     function sendInput() {
-      const i = inputs[1];
+      const i = inputs[myPid];
       Net.send({
         t: 'i', q: ++inputSeq, u: i.up ? 1 : 0, d: i.down ? 1 : 0, l: i.left ? 1 : 0, r: i.right ? 1 : 0,
         mx: r1(i.mx), my: r1(i.my), am: i.aimMode === 'mouse' ? 1 : 0,
@@ -2522,7 +2645,8 @@
       lives = s.l;
       score = s.sc;
       lastGain = s.g2;
-      vs.round = s.vs[0]; vs.wins = [s.vs[1], s.vs[2]]; vs.roundWinner = s.vs[3];
+      vs.round = s.vs[0]; vs.roundWinner = s.vs[1]; vs.wins = s.vs.slice(2);
+      if (s.lb && JSON.stringify(s.lb) !== JSON.stringify(ui.lb)) { ui.lb = s.lb; if (s.st === 'lobby' && state === 'lobby') updateOverlay(); }
       if (s.g && (s.gv === undefined || s.gv > guestGridVer)) applyGrid(s);
       if (s.kl) { stats.kills = s.kl; ui.finished = !!s.fin; }
       if (s.st !== state) {
@@ -2607,8 +2731,8 @@
         t.turret = p[4];
         if (t.alive) addTrack(t, hypot(t.x - ox, t.y - oy));
       }
-      const me = players[1];
-      if (me && me.alive && inputs[1].aimMode === 'mouse') me.turret = Math.atan2(inputs[1].my - me.y, inputs[1].mx - me.x);
+      const me = players[myPid], mi = inputs[myPid];
+      if (me && me.alive && mi.aimMode === 'mouse') me.turret = Math.atan2(mi.my - me.y, mi.mx - me.x);
       for (const b of bullets) {
         const back = Math.max((rt - b.ht) / 1000, -b.since);
         b.x = b.x0 + b.vx * back;
@@ -2623,24 +2747,50 @@
     // ---------------- online: session handling ----------------
     function onNetStatus(s, info) {
       if (s === 'waiting') {
+        // the room exists: the host waits in the lobby while friends join
         ui.code = info;
         ui.net = 'waiting';
+        ui.error = '';
+        role = 'host';
+        lobby.slots = [true, false, false, false];
+        lobby.mode = lobby.mode || 'coop';
+        snapSeq = 0;
+        netEvents = [];
+        resetInputs();
+        setState('lobby');
+      } else if (s === 'joined') {
+        lobby.slots[info] = true;
+        lobby.ready[info] = false;
+        lastInputQs[info] = readyQs[info] = -1;
+        Object.assign(inputs[info], makeInput());
+        sentGridVer = -1;            // the newcomer needs the map
+        Net.sendTo(info, { t: 'hi', pid: info });
+        updateOverlay();
+      } else if (s === 'left') {
+        lobby.slots[info] = false;
+        lobby.ready[info] = false;
+        const t = players[info];
+        if (t && state !== 'lobby') {
+          // the game goes on without them
+          tanks = tanks.filter(o => o !== t && o.buddyOf !== t.id);
+          players[info] = undefined;
+          activePids = activePids.filter(pid => pid !== info);
+        }
         updateOverlay();
       } else if (s === 'connected') {
-        role = ui.view === 'host' ? 'host' : 'guest';
-        sentGridVer = -1;
-        snapSeq = inputSeq = 0;
-        lastSnapQ = lastInputQ = guestGridVer = -1;
+        role = 'guest';
+        myPid = -1;                  // until the host says which slot is ours
+        ui.lb = null;
+        inputSeq = readySeq = 0;
+        lastSnapQ = guestGridVer = -1;
         clockOff = null;
-        netEvents = [];
-        inputs[1].remoteF = inputs[1].remoteM = 0;
-        inputs[1].fireN = inputs[1].mineN = 0;
+        for (const i of inputs) Object.assign(i, makeInput());
         guestTanks.clear();
-        if (role === 'guest') levelId = -1;
+        levelId = -1;
         resetInputs();
         setState('lobby');
       } else if (s === 'closed') {
-        leaveOnline(role === 'host' ? 'Your friend left the game.' : 'The host left the game.');
+        leaveOnline('The host left the game.');
       } else if (s === 'error') {
         ui.error = info;
         ui.net = 'error';
@@ -2651,6 +2801,7 @@
     function leaveOnline(notice) {
       Net.close();
       role = 'local';
+      myPid = 0;
       ui.code = '';
       ui.net = '';
       ui.error = '';
@@ -2658,13 +2809,20 @@
       toMenu();
     }
 
-    function onNetData(d) {
+    function onNetData(d, pid) {
       if (role === 'host') {
-        if (d.t === 'i') onRemoteInput(d);
+        if (d.t === 'i') onRemoteInput(d, pid);
+        else if (d.t === 'rdy' && d.q > readyQs[pid]) { readyQs[pid] = d.q; lobby.ready[pid] = !!d.v; updateOverlay(); }
         else if (d.t === 'cmd' && d.c === 'pause') pause();
         else if (d.t === 'cmd' && d.c === 'resume' && state === 'paused') setState(prevState);
       } else if (role === 'guest' && d.t === 's') {
         applySnapshot(d);
+      } else if (role === 'guest' && d.t === 'hi') {
+        myPid = d.pid;
+        resetInputs();
+        updateOverlay();
+      } else if (role === 'guest' && d.t === 'full') {
+        leaveOnline('That game is full or has already started.');
       }
     }
 
@@ -3131,7 +3289,7 @@
     }
 
     function drawAim() {
-      const list = role === 'guest' ? [players[1]] : mode === 'solo' ? [players[0]] : local2P() ? humans() : [players[0]];
+      const list = local2P() ? humans() : [players[localPid()]];
       ctx.save();
       for (const t of list) {
         if (!t || !t.alive) continue;
@@ -3178,9 +3336,18 @@
       if (state === 'menu' || state === 'lobby') return;
       if (mode === 'versus') {
         text(`ROUND ${vs.round}`, 18, 21, 16);
-        drawTank(ctx, W / 2 - 70, 21, 0, 0, TYPES.player, 1, 0, 0.55);
-        text(`${vs.wins[0]}  :  ${vs.wins[1]}`, W / 2, 21, 18, 'center', '#fff', 800);
-        drawTank(ctx, W / 2 + 70, 21, 0, Math.PI, TYPES.player2, 1, 0, 0.55);
+        const hs = humans();
+        if (hs.length === 2) {
+          drawTank(ctx, W / 2 - 70, 21, 0, 0, hs[0].def, 1, 0, 0.55);
+          text(`${vs.wins[hs[0].pid]}  :  ${vs.wins[hs[1].pid]}`, W / 2, 21, 18, 'center', '#fff', 800);
+          drawTank(ctx, W / 2 + 70, 21, 0, Math.PI, hs[1].def, 1, 0, 0.55);
+        } else {
+          hs.forEach((p, i) => {
+            const x = W / 2 + (i - (hs.length - 1) / 2) * 90;
+            drawTank(ctx, x - 14, 21, 0, 0, p.def, 1, 0, 0.55);
+            text(String(vs.wins[p.pid]), x + 10, 21, 18, 'left', '#fff', 800);
+          });
+        }
         text('BEST OF 3', W - 18, 21, 12, 'right', '#ffd9b0');
       } else if (mode === 'playground') {
         text('PLAYGROUND', 18, 21, 15);
@@ -3208,7 +3375,9 @@
       }
       // ammo per human player
       let ax = 18;
-      for (const p of humans()) {
+      // three or four players online: only your own ammo fits next to the hints
+      const bars = humans().length > 2 && players[localPid()] ? [players[localPid()]] : humans();
+      for (const p of bars) {
         const multi = humans().length > 1;
         text(multi ? `P${p.pid + 1}` : 'SHELLS', ax, H - 20, 12, 'left', multi ? p.def.color : '#ffd9b0', 800);
         const bx = ax + (multi ? 30 : 64);
@@ -3256,6 +3425,13 @@
       return ENEMY_KEYS.filter(k => counts[k]).map(k => [k, counts[k]]);
     }
 
+    // versus standings: "2 : 1" for two players, "P1 2 · P2 1 · P3 0" for more
+    function scoreLine() {
+      const hs = humans();
+      if (hs.length === 2) return `${vs.wins[hs[0].pid]} : ${vs.wins[hs[1].pid]}`;
+      return hs.map(p => `P${p.pid + 1} ${vs.wins[p.pid]}`).join('  ·  ');
+    }
+
     function drawBanner() {
       let title = null, sub = null, icons = null, color = '#fff', kills = null;
       if (state === 'intro') {
@@ -3263,7 +3439,8 @@
           title = 'PLAYGROUND';
         } else if (mode === 'versus') {
           title = `ROUND ${vs.round}`;
-          sub = `Player 1  ${vs.wins[0]} : ${vs.wins[1]}  Player 2`;
+          const hs = humans();
+          sub = hs.length === 2 ? `Player ${hs[0].pid + 1}  ${scoreLine()}  Player ${hs[1].pid + 1}` : scoreLine();
         } else {
           title = `MISSION ${mission}`;
           const foes = tanks.filter(t => t.alive && t.team === 1);
@@ -3280,8 +3457,8 @@
       } else if (state === 'roundEnd') {
         const w = vs.roundWinner;
         title = w >= 0 ? `PLAYER ${w + 1} SCORES` : 'DRAW';
-        color = w === 0 ? TYPES.player.color : w === 1 ? TYPES.player2.color : '#fff';
-        sub = `${vs.wins[0]} : ${vs.wins[1]}`;
+        color = w >= 0 ? TYPES[PLAYER_TYPES[w]].color : '#fff';
+        sub = scoreLine();
       }
       if (!title) return;
       if (state !== 'intro' && stateT < 0.6) return;
@@ -3403,7 +3580,7 @@
             </div>${controlsHtml()}
             <div class="vt-btns">${btn('back', 'Back')}</div>`;
         case 'online':
-          return `<h2>ONLINE</h2><p class="vt-sub">Co-op or versus with a friend, browser to browser.</p>
+          return `<h2>ONLINE</h2><p class="vt-sub">Co-op or versus with up to 3 friends, browser to browser.</p>
             <div class="vt-btns">${btn('host', 'Host a game')}${btn('join-view', 'Join a game')}${btn('back', 'Back')}</div>`;
         case 'host': {
           let body;
@@ -3440,6 +3617,41 @@
       }
     }
 
+    // The online lobby. The host picks the mode and starts once every guest is ready.
+    function lobbyHtml() {
+      const host = role === 'host';
+      const lb = host ? [lobby.mode, ...lobby.slots.map((on, pid) => (on ? (lobby.ready[pid] ? 2 : 1) : 0))] : ui.lb;
+      if (!lb || (!host && myPid < 0)) {
+        return `<h2>ONLINE LOBBY</h2><p class="vt-small">Joining…</p><div class="vt-btns">${btn('leave', 'Leave')}</div>`;
+      }
+      const [m, ...st] = lb;
+      const me = localPid();
+      const rows = st.map((s, pid) => {
+        const def = TYPES[PLAYER_TYPES[pid]];
+        const who = s === 0 ? '<span class="vt-slot-free">free</span>'
+          : pid === 0 ? '<span class="vt-slot-ok">host</span>'
+          : s === 2 ? '<span class="vt-slot-ok">ready</span>' : '<span class="vt-slot-wait">not ready</span>';
+        return `<div class="vt-slot${s ? '' : ' vt-slot-empty'}"><i style="background:${def.color}"></i><b>Player ${pid + 1}${pid === me ? ' (you)' : ''}</b>${who}</div>`;
+      }).join('');
+      const cp = save.coopCheckpoint || 1;
+      const modes = [['coop', 'Co-op · Mission 1'], ...(cp > 1 ? [['coop-cont', `Co-op · Mission ${cp}`]] : []), ['versus', 'Versus · everyone vs everyone']];
+      const count = st.filter(Boolean).length, allReady = st.every(s => s !== 1);
+      const code = host && ui.code ? `<p class="vt-small">Room code for up to 3 friends:</p><div class="vt-code">${esc(ui.code)}</div>` : '';
+      const err = ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : '';
+      if (host) {
+        const why = count < 2 ? 'Waiting for players to join…' : !allReady ? 'Waiting until everyone is ready…' : '';
+        return `<h2>ONLINE LOBBY</h2>${code}<div class="vt-slots">${rows}</div>
+          <div class="vt-tabs">${modes.map(([k, label]) => `<button data-act="lb-mode-${k}" class="${m === k ? 'vt-active' : ''}">${label}</button>`).join('')}</div>
+          ${why ? `<p class="vt-small">${why}</p>` : ''}${err}
+          <div class="vt-btns"><button data-act="lb-start"${why ? ' disabled' : ''}>Start</button>${btn('leave', 'Leave')}</div>`;
+      }
+      const label = (modes.find(([k]) => k === m) || modes[0])[1];
+      const ready = st[me] === 2;
+      return `<h2>ONLINE LOBBY</h2><p class="vt-sub">Mode: <b>${label}</b></p><div class="vt-slots">${rows}</div>
+        <p class="vt-small">${ready ? 'Waiting for the host to start…' : 'Press Ready when you are set.'}</p>
+        <div class="vt-btns"><button data-act="lb-ready" class="${ready ? '' : 'vt-primary'}">${ready ? 'Not ready' : 'Ready'}</button>${btn('leave', 'Leave')}</div>`;
+    }
+
     function overlayHtml() {
       const guest = role === 'guest', host = role === 'host';
       const waiting = '<p class="vt-small">Waiting for the host…</p>';
@@ -3447,9 +3659,7 @@
         case 'menu':
           return menuHtml();
         case 'lobby':
-          if (guest) return `<h2>CONNECTED</h2><p class="vt-sub">Waiting for the host to pick a mode…</p><div class="vt-btns">${btn('leave', 'Leave')}</div>`;
-          return `<h2>FRIEND CONNECTED</h2><p class="vt-sub">You are Player 1, your friend is Player 2. Pick a mode:</p>
-            <div class="vt-btns">${btn('lobby-coop', 'Co-op · Mission 1')}${(save.coopCheckpoint || 1) > 1 ? btn('lobby-coop-continue', `Co-op · Mission ${save.coopCheckpoint}`) : ''}${btn('lobby-vs', 'Versus')}${btn('leave', 'Leave')}</div>`;
+          return lobbyHtml();
         case 'paused':
           return `<h2>PAUSED</h2><div class="vt-btns">${btn('resume', 'Resume')}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
         case 'over': {
@@ -3471,12 +3681,12 @@
           return `<h2>VENUS IS YOURS</h2><p class="vt-sub">All ${CAMPAIGN_LENGTH} missions cleared · Score <b>${fmt(score)}</b></p>${killsHtml()}
             <div class="vt-btns">${guest ? waiting : btn('endless', 'Endless mode') + btn('finish', 'Finish & submit')}</div>`;
         case 'vsover': {
-          const w = vs.wins[0] >= VS_TARGET ? 0 : 1;
-          const def = w === 0 ? TYPES.player : TYPES.player2;
+          const w = Math.max(0, vs.wins.findIndex(x => x >= VS_TARGET));
+          const def = TYPES[PLAYER_TYPES[w]];
           const buttons = guest ? waiting + btn('leave', 'Leave')
             : host ? btn('rematch', 'Rematch') + btn('lobby', 'Back to lobby')
             : btn('rematch', 'Rematch') + btn('menu', 'Menu');
-          return `<h2 style="color:${def.color}">PLAYER ${w + 1} WINS</h2><p class="vt-sub">${vs.wins[0]} : ${vs.wins[1]}</p><div class="vt-btns">${buttons}</div>`;
+          return `<h2 style="color:${def.color}">PLAYER ${w + 1} WINS</h2><p class="vt-sub">${scoreLine()}</p><div class="vt-btns">${buttons}</div>`;
         }
       }
       return '';
@@ -3601,6 +3811,73 @@
       resetSticks();
     }
 
+    // ---------------- view size ----------------
+    // The game page puts the view in a frame with a grip at its corner: drag to resize,
+    // double-click to go back to the default size. The chosen width is remembered.
+    let sizeObs = null, frameEl = null;
+    function buildSizer() {
+      if (demo || !wrap || !wrap.classList.contains('vt-wrap')) return;
+      frameEl = document.createElement('div');
+      frameEl.className = 'vt-frame';
+      wrap.parentNode.insertBefore(frameEl, wrap);
+      frameEl.appendChild(wrap);
+      const grip = document.createElement('div');
+      grip.className = 'vt-grip';
+      grip.title = 'Drag to resize · double-click to reset';
+      frameEl.appendChild(grip);
+      const maxW = () => document.documentElement.clientWidth - 40;
+      const setW = w => { frameEl.style.width = w ? Math.round(clamp(w, 420, maxW())) + 'px' : ''; };
+      if (save.viewW) setW(save.viewW);
+      let drag = null;
+      on(grip, 'pointerdown', e => {
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        drag = { x: e.clientX, y: e.clientY, w: frameEl.getBoundingClientRect().width };
+        frameEl.classList.add('vt-resizing');
+      });
+      on(grip, 'pointermove', e => {
+        if (!drag) return;
+        // the frame is centred, so the corner moves half as far as the width changes
+        const dx = (e.clientX - drag.x) * 2, dy = (e.clientY - drag.y) * W / H;
+        setW(drag.w + (Math.abs(dx) > Math.abs(dy) ? dx : dy));
+      });
+      const end = () => {
+        if (!drag) return;
+        drag = null;
+        frameEl.classList.remove('vt-resizing');
+        save.viewW = Math.round(frameEl.getBoundingClientRect().width);
+        persist();
+      };
+      on(grip, 'pointerup', end);
+      on(grip, 'pointercancel', end);
+      on(grip, 'dblclick', () => { setW(0); delete save.viewW; persist(); });
+      on(window, 'resize', () => { if (save.viewW) setW(save.viewW); });
+      if (window.ResizeObserver) {
+        sizeObs = new ResizeObserver(() => fitResolution());
+        sizeObs.observe(canvas);
+      }
+      fitResolution();
+    }
+
+    // Sharp at any size: the canvas gets as many pixels as it covers on screen (capped).
+    function fitResolution() {
+      const shown = canvas.getBoundingClientRect().width;
+      if (!shown) return;
+      const want = clamp(shown * (window.devicePixelRatio || 1) / W, 1, 2.5);
+      if (Math.abs(want - dpr) / dpr < 0.12) return;
+      dpr = want;
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      for (const L of [ground, decals, walls]) {
+        const n = makeLayer(dpr);
+        if (L === decals) n.x.drawImage(L.c, 0, 0, W, H);   // keep the scorch marks
+        L.c = n.c;
+        L.x = n.x;
+      }
+      renderGround(groundSeed);
+      wallsDirty = true;
+    }
+
     let volUI = null, lastPointer = 'mouse';
     function buildVolumeUI() {
       if (demo || !wrap || volUI) return;
@@ -3708,6 +3985,26 @@
         case 'coop-start': case 'lobby-coop': startCampaign('coop', 1); break;
         case 'coop-continue': case 'lobby-coop-continue': startCampaign('coop', save.coopCheckpoint || 1); break;
         case 'vs-start': case 'lobby-vs': case 'rematch': startVersus(); break;
+        case 'lb-mode-coop': case 'lb-mode-coop-cont': case 'lb-mode-versus':
+          if (host) { lobby.mode = a.slice(8); updateOverlay(); }
+          break;
+        case 'lb-start': {
+          if (!host) break;
+          const count = lobby.slots.filter(Boolean).length;
+          if (count < 2 || lobby.slots.some((on, pid) => on && !lobby.ready[pid])) break;
+          if (lobby.mode === 'versus') startVersus();
+          else startCampaign('coop', lobby.mode === 'coop-cont' ? save.coopCheckpoint || 1 : 1);
+          break;
+        }
+        case 'lb-ready':
+          if (guest && ui.lb && myPid > 0) {
+            const v = ui.lb[1 + myPid] !== 2;
+            ui.lb = ui.lb.slice();
+            ui.lb[1 + myPid] = v ? 2 : 1;        // show it at once; the host confirms
+            Net.send({ t: 'rdy', v: v ? 1 : 0, q: ++readySeq });
+            updateOverlay();
+          }
+          break;
         case 'playground': startPlayground(); break;
         case 'host':
           ui.view = 'host'; ui.code = ''; ui.error = ''; ui.net = 'creating';
@@ -3867,6 +4164,12 @@
     if (!demo) {
       Net.onData = onNetData;
       Net.onStatus = onNetStatus;
+      // a guest gets the lowest free slot, but only while the host is in the lobby
+      Net.onJoin = () => {
+        if (role !== 'host' || state !== 'lobby') return -1;
+        for (let pid = 1; pid < MAX_PLAYERS; pid++) if (!lobby.slots[pid]) return pid;
+        return -1;
+      };
       on(window, 'keydown', keyHandler(true));
       on(window, 'keyup', keyHandler(false));
       on(window, 'blur', () => {
@@ -3888,6 +4191,7 @@
       });
       on(canvas, 'contextmenu', e => e.preventDefault());
       on(window, 'beforeunload', () => Net.close());
+      on(window, 'pagehide', () => Net.close());
       // switch between touch and mouse layouts depending on what is actually used
       on(window, 'pointerdown', e => { if (e.pointerType === 'touch') setTouchMode(true); }, true);
       on(window, 'pointermove', e => {
@@ -3934,6 +4238,7 @@
     }
 
     buildVolumeUI();
+    buildSizer();
     if (demo) {
       loadMission(1 + Math.floor(Math.random() * 14));
       setState('intro');
@@ -3950,6 +4255,7 @@
         for (const [t, type, fn, o] of listeners) t.removeEventListener(type, fn, o);
         if (!demo) { Net.close(); Sfx.musicOff(true); }
         if (volUI) volUI.remove();
+        if (sizeObs) sizeObs.disconnect();
       },
       // debugging / testing helpers
       get state() { return state; },
@@ -3969,6 +4275,9 @@
       get mines() { return mines; },
       get ghostMines() { return ghostMines; },
       get role() { return role; },
+      get lobby() { return lobby; },
+      get myPid() { return myPid; },
+      get activePids() { return activePids; },
       give(key, pid = 0) { if (players[pid]) givePowerup(players[pid], key); },
       spawnItem(key) { return spawnItem(key); },
       warp(n) { lives = 3; loadMission(n); setState('intro'); },

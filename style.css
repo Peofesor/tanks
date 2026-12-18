@@ -31,8 +31,8 @@ body {
 /*----- Venus Tanks -----*/
 
 .vt-section {
-    width: 92%;
-    max-width: 1000px;
+    width: 96%;
+    max-width: none;
     margin: 0 auto 80px;
     text-align: center;
 }
@@ -47,6 +47,49 @@ body {
     overflow: hidden;
     box-shadow: 0 0 30px rgba(0, 0, 0, 0.45);
     background: #2a120a;
+}
+
+/* the game page: the view fills most of the screen height, the corner grip resizes it */
+.vt-frame {
+    position: relative;
+    width: min(100%, calc((100vh - 90px) * 1.5), 1600px);
+    max-width: 100%;
+    margin: 0 auto;
+}
+
+.vt-frame .vt-wrap {
+    max-width: none;
+}
+
+.vt-grip {
+    position: absolute;
+    right: -16px;
+    bottom: -16px;
+    width: 22px;
+    height: 22px;
+    cursor: nwse-resize;
+    touch-action: none;
+    opacity: 0.55;
+    transition: opacity 0.15s;
+    background:
+        linear-gradient(135deg, transparent 45%, #ffb703 45%, #ffb703 53%, transparent 53%),
+        linear-gradient(135deg, transparent 66%, #ffb703 66%, #ffb703 74%, transparent 74%),
+        linear-gradient(135deg, transparent 87%, #ffb703 87%, #ffb703 95%, transparent 95%);
+}
+
+.vt-grip:hover,
+.vt-resizing .vt-grip {
+    opacity: 1;
+}
+
+.vt-resizing {
+    user-select: none;
+}
+
+@media (hover: none) {
+    .vt-grip {
+        display: none;
+    }
 }
 
 .vt-wrap canvas {
@@ -183,7 +226,8 @@ body {
 }
 
 .vt-intel {
-    margin: 50px 0 40px;
+    max-width: 1000px;
+    margin: 50px auto 40px;
     color: #fff;
 }
 
@@ -410,6 +454,59 @@ body {
     border: 1px solid #f44336;
     padding: 10px 20px;
     cursor: pointer;
+}
+
+.vt-slots {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 14px;
+    margin: 10px auto 12px;
+    max-width: 460px;
+    text-align: left;
+}
+
+.vt-slot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.07);
+    font-size: 13px;
+}
+
+.vt-slot i {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    flex: none;
+}
+
+.vt-slot b {
+    flex: 1;
+}
+
+.vt-slot-empty {
+    opacity: 0.45;
+}
+
+.vt-slot-ok {
+    color: #8ac926;
+    font-weight: 700;
+}
+
+.vt-slot-wait {
+    color: #ffb703;
+}
+
+.vt-slot-free {
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.vt-overlay button[disabled] {
+    opacity: 0.4;
+    cursor: default;
+    pointer-events: none;
 }
 
 .vt-tabs {
