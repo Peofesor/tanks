@@ -24,6 +24,7 @@
   const SNAP_RATE = 1 / 30;            // online snapshots per second (host -> guest)
   const PEERJS_URL = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
   const PEER_PREFIX = 'venus-tanks-';
+  const JOIN_TIMEOUT = 20;                 // seconds a guest waits for the direct connection
 
   const rand = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -847,12 +848,20 @@
       for (let i = 0; i < 5; i++) s += abc[Math.floor(Math.random() * abc.length)];
       return s;
     },
+    // Wires up an open connection. Only one is ever "the" connection; attempts
+    // that never open are dropped quietly so they can't take the room down.
     attach(c) {
       this.conn = c;
-      c.on('open', () => { if (this.conn === c) this.status('connected'); });
       c.on('data', d => { if (this.conn === c && this.onData) this.onData(d); });
       c.on('close', () => { if (this.conn === c) { this.conn = null; this.status('closed'); } });
       c.on('error', () => { /* close follows */ });
+    },
+    // Keeps the connection to the PeerJS server alive (sleeping laptops, Wi-Fi hiccups).
+    keepAlive(peer) {
+      peer.on('disconnected', () => {
+        if (this.peer !== peer || peer.destroyed) return;
+        setTimeout(() => { if (this.peer === peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 1000);
+      });
     },
     async host() {
       await this.load();
@@ -860,16 +869,29 @@
       const code = this.makeCode();
       const peer = new window.Peer(PEER_PREFIX + code, { debug: 0 });
       this.peer = peer;
-      peer.on('open', () => { if (this.peer === peer) this.status('waiting', code); });
+      this.keepAlive(peer);
+      peer.on('open', () => { if (this.peer === peer && !this.conn) this.status('waiting', code); });
       peer.on('connection', c => {
         if (this.peer !== peer) return;
         if (this.conn) { c.on('open', () => c.close()); return; }   // room is full
-        this.attach(c);
+        c.on('open', () => {
+          if (this.peer !== peer || this.conn) { c.close(); return; }
+          this.attach(c);
+          this.status('connected');
+        });
       });
       peer.on('error', e => {
         if (this.peer !== peer) return;
-        if (e.type === 'unavailable-id') this.host();
-        else this.status('error', 'Connection error (' + e.type + ').');
+        if (e.type === 'unavailable-id') { this.host(); return; }
+        // These concern a single join attempt (the friend left mid-way or their
+        // network blocked it). The room stays open for the next attempt.
+        if (e.type === 'peer-unavailable' || e.type === 'negotiation-failed' || e.type === 'webrtc') return;
+        if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' || e.type === 'socket-closed' || e.type === 'disconnected') {
+          if (this.conn) return;   // the game itself runs peer-to-peer and keeps going
+          this.status('error', 'Lost the connection to the matchmaking server. Check your internet and host again.');
+          return;
+        }
+        this.status('error', 'Connection error (' + e.type + ').');
       });
     },
     async join(code) {
@@ -877,13 +899,35 @@
       this.close();
       const peer = new window.Peer({ debug: 0 });
       this.peer = peer;
+      this.keepAlive(peer);
+      let timer = 0;
+      const fail = msg => {
+        clearTimeout(timer);
+        if (this.peer !== peer) return;
+        this.close();
+        this.status('error', msg);
+      };
+      const blocked = 'Could not connect to the host. Your two networks seem to block direct connections ' +
+        '(common on mobile data and some company or school networks). Try another network, for example both on home Wi-Fi.';
       peer.on('open', () => {
         if (this.peer !== peer) return;
-        this.attach(peer.connect(PEER_PREFIX + code, { reliable: true, serialization: 'json' }));
+        const c = peer.connect(PEER_PREFIX + code, { reliable: true, serialization: 'json' });
+        timer = setTimeout(() => { if (!c.open) fail(blocked); }, JOIN_TIMEOUT * 1000);
+        c.on('iceStateChanged', s => { if (s === 'failed' && !c.open) fail(blocked); });
+        c.on('open', () => {
+          clearTimeout(timer);
+          if (this.peer !== peer) { c.close(); return; }
+          this.attach(c);
+          this.status('connected');
+        });
+        c.on('close', () => { if (this.conn !== c && this.peer === peer) fail('The host closed the game.'); });
       });
       peer.on('error', e => {
         if (this.peer !== peer) return;
-        this.status('error', e.type === 'peer-unavailable' ? 'No game found with this code.' : 'Connection error (' + e.type + ').');
+        if (e.type === 'peer-unavailable') fail('No game found with this code. Check the code and that the host is still waiting.');
+        else if (e.type === 'negotiation-failed' || e.type === 'webrtc') fail(blocked);
+        else if (this.conn) return;
+        else fail('Connection error (' + e.type + ').');
       });
     },
     send(d) {
