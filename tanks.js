@@ -1203,7 +1203,7 @@
       Sfx.musicOff(['menu', 'lobby', 'over', 'win', 'vsover'].includes(s));
       if (prev === 'paused' || s === prev) return;
       if (s === 'intro') Sfx.track('startup');
-      else if (s === 'clear') Sfx.track('finish');
+      else if (s === 'clear' || (s === 'roundEnd' && vs.roundWinner >= 0)) Sfx.track('finish');
     }
 
     let grid = new Uint8Array(COLS * ROWS);
@@ -1507,7 +1507,7 @@
         case 'c': crateFx(ev[1], ev[2]); break;
         case 'b': Sfx.bounce(); break;
         case 'n': if (!(role === 'guest' && ev[1] === myPid)) Sfx.mine(); break;
-        case 'j': if (!(ev[1] && mode !== 'versus' && Sfx.tracks.finish)) Sfx.jingle(!!ev[1]); break;   // the recorded fanfare replaces the synth one
+        case 'j': if (!(ev[1] && Sfx.tracks.finish)) Sfx.jingle(!!ev[1]); break;   // the recorded fanfare replaces the synth one
         case 'u': pickupFx(ev[1], ev[2], POWERUP_KEYS[ev[3]]); break;
         case 's': shieldFx(ev[1], ev[2]); break;
       }
@@ -2437,6 +2437,7 @@
 
     function toMenu() {
       mode = 'solo';
+      ui.orphan = false;
       ui.view = 'main';
       loadMission(1);
       setState('menu');
@@ -2490,7 +2491,7 @@
           if (vs.endT > 1) {
             vs.roundWinner = alive.length === 1 ? alive[0].pid : -1;
             if (vs.roundWinner >= 0) vs.wins[vs.roundWinner]++;
-            emit('j', 1);
+            emit('j', vs.roundWinner >= 0 ? 1 : 0);   // a draw gets the sad jingle
             setState('roundEnd');
           }
         } else {
@@ -2578,7 +2579,11 @@
         ev: netEvents,
       };
       if (gridVer !== sentGridVer) { s.g = Array.from(grid).join(''); s.gv = gridVer; sentGridVer = gridVer; }
-      if (state === 'over' || state === 'win' || state === 'vsover') { s.kl = stats.kills; s.fin = ui.finished ? 1 : 0; }
+      // the run so far, so a guest can save it too (even if the host leaves)
+      s.kl = stats.kills;
+      s.rt = Math.round(stats.runTime);
+      if (testMode) s.tm = 1;
+      if (state === 'over' || state === 'win' || state === 'vsover') s.fin = ui.finished ? 1 : 0;
       netEvents = [];
       return s;
     }
@@ -2648,11 +2653,15 @@
       vs.round = s.vs[0]; vs.roundWinner = s.vs[1]; vs.wins = s.vs.slice(2);
       if (s.lb && JSON.stringify(s.lb) !== JSON.stringify(ui.lb)) { ui.lb = s.lb; if (s.st === 'lobby' && state === 'lobby') updateOverlay(); }
       if (s.g && (s.gv === undefined || s.gv > guestGridVer)) applyGrid(s);
-      if (s.kl) { stats.kills = s.kl; ui.finished = !!s.fin; }
+      if (s.kl) stats.kills = s.kl;
+      if (s.rt !== undefined) stats.runTime = s.rt;
+      if (s.fin !== undefined) ui.finished = !!s.fin;
+      ui.hostTest = !!s.tm;
       if (s.st !== state) {
         const prev = state;
         state = s.st;
         stateT = s.stT;
+        if (state === 'over') { ui.submitted = false; ui.submitting = false; ui.error = ''; }
         stateAudio(state, prev);
         updateOverlay();
       } else stateT = s.stT;
@@ -2758,6 +2767,7 @@
         netEvents = [];
         resetInputs();
         setState('lobby');
+        startTicker();
       } else if (s === 'joined') {
         lobby.slots[info] = true;
         lobby.ready[info] = false;
@@ -2788,9 +2798,19 @@
         guestTanks.clear();
         levelId = -1;
         resetInputs();
+        startTicker();
         setState('lobby');
       } else if (s === 'closed') {
-        leaveOnline('The host left the game.');
+        // the host left: a co-op run that has points can still be saved
+        if (role === 'guest' && mode === 'coop' && score > 0 && !['lobby', 'menu', 'vsover'].includes(state)) {
+          Net.close();
+          stopTicker();
+          role = 'local';
+          myPid = 0;
+          ui.orphan = true;
+          if (state === 'win') ui.finished = true;
+          if (state !== 'over') setState('over'); else updateOverlay();
+        } else leaveOnline('The host left the game.');
       } else if (s === 'error') {
         ui.error = info;
         ui.net = 'error';
@@ -2800,6 +2820,7 @@
 
     function leaveOnline(notice) {
       Net.close();
+      stopTicker();
       role = 'local';
       myPid = 0;
       ui.code = '';
@@ -3664,16 +3685,18 @@
           return `<h2>PAUSED</h2><div class="vt-btns">${btn('resume', 'Resume')}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
         case 'over': {
           let submit = '';
-          if (testMode) {
+          if (testMode || (guest && ui.hostTest)) {
             submit = '<p class="vt-small">Test mode: this run is not saved to the leaderboard.</p>';
-          } else if (!guest && score > 0) {
+          } else if (score > 0) {
             if (ui.submitted) submit = boardHtml();
             else submit = `<div class="vt-submit"><input data-field="name" maxlength="16" placeholder="Your name" value="${esc(ui.name)}">${btn('submit', ui.submitting ? 'Saving…' : 'Submit score')}</div>`;
           }
-          const buttons = guest ? waiting + btn('leave', 'Leave')
+          const buttons = ui.orphan ? btn('menu', 'Menu')
+            : guest ? waiting + btn('leave', 'Leave')
             : host ? btn('lobby', 'Back to lobby') + btn('leave', 'Leave')
             : btn('retry', `Retry · Mission ${checkpointFor(mode)}`) + btn('menu', 'Menu');
-          return `<h2>${ui.finished ? 'RUN COMPLETE' : 'GAME OVER'}</h2>
+          const left = ui.orphan ? '<p class="vt-notice">The host left the game. You can still save your score.</p>' : '';
+          return `<h2>${ui.finished ? 'RUN COMPLETE' : 'GAME OVER'}</h2>${left}
             <p class="vt-sub">Mission ${mission} · Score <b>${fmt(score)}</b></p>${killsHtml()}${submit}
             ${ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : ''}<div class="vt-btns">${buttons}</div>`;
         }
@@ -4212,12 +4235,17 @@
     }
 
     // ---------------- main loop ----------------
-    let last = performance.now(), acc = 0;
+    let last = performance.now(), acc = 0, ticker = null;
     function frame(now) {
       rafId = requestAnimationFrame(frame);
-      const dt = Math.min(0.05, (now - last) / 1000);
+      if (step(now)) render();
+    }
+
+    // One step of the game (and of the online traffic); false if nothing ran.
+    function step(now) {
+      const dt = Math.min(0.05, Math.max(0, now - last) / 1000);
       last = now;
-      if (!running || !visible) return;
+      if (!running || !visible) return false;
       if (!demo) pollPads();
       if (role === 'guest') {
         guestUpdate(dt);
@@ -4234,7 +4262,26 @@
           if (snapT <= 0 || (netUrgent && steps > 0)) { snapT = SNAP_RATE; netUrgent = false; Net.send(snapshot()); }
         }
       }
-      render();
+      return true;
+    }
+
+    // Browsers stop animation frames in background tabs. Online that would freeze the game for
+    // everyone, so a worker timer (which keeps running there) steps the game whenever frames stall.
+    function startTicker() {
+      if (ticker || demo || !window.Worker || !window.Blob) return;
+      try {
+        const url = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 16);'], { type: 'text/javascript' }));
+        ticker = new Worker(url);
+        URL.revokeObjectURL(url);
+        ticker.onmessage = () => {
+          const now = performance.now();
+          if (role !== 'local' && now - last > 100) step(now);
+        };
+      } catch (e) { ticker = null; }
+    }
+    function stopTicker() {
+      if (ticker) ticker.terminate();
+      ticker = null;
     }
 
     buildVolumeUI();
@@ -4253,7 +4300,7 @@
         running = false;
         cancelAnimationFrame(rafId);
         for (const [t, type, fn, o] of listeners) t.removeEventListener(type, fn, o);
-        if (!demo) { Net.close(); Sfx.musicOff(true); }
+        if (!demo) { Net.close(); stopTicker(); Sfx.musicOff(true); }
         if (volUI) volUI.remove();
         if (sizeObs) sizeObs.disconnect();
       },
