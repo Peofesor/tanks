@@ -2146,14 +2146,15 @@
       return true;
     }
 
-    function givePowerup(t, key) {
+    // `after`: picked up once the round is decided, just for fun: no buddy that could still shoot, no stat
+    function givePowerup(t, key, after) {
       const pu = POWERUPS[key];
       if (WEAPONS.includes(key)) { t.weapon = key; t.shots = pu.shots; }
       else if (key === 'shield') t.shield = true;
       else if (key === 'turbo') t.turboT = pu.time;
       else if (key === 'ammo') t.ammoT = pu.time;
-      else if (key === 'buddy') spawnBuddy(t);
-      if (t.pid !== undefined) pstats[t.pid].i++;
+      else if (key === 'buddy' && !after) spawnBuddy(t);
+      if (t.pid !== undefined && !after) pstats[t.pid].i++;
       emit('u', t.x, t.y, POWERUP_KEYS.indexOf(key));
     }
 
@@ -2190,8 +2191,12 @@
     }
 
     function updateItem(dt) {
-      if (demo || state !== 'play' || mode === 'playground') return;
+      if (demo || mode === 'playground') return;
+      // after a cleared mission or a versus round the item still on the map can be picked up, but no new one comes
+      const after = state === 'clear' || state === 'roundEnd';
+      if (state !== 'play' && !after) return;
       if (!item) {
+        if (after) return;
         itemT -= dt;
         if (itemT <= 0 && !spawnItem()) itemT = 1;
         return;
@@ -2199,7 +2204,7 @@
       item.age += dt;
       for (const p of humans()) {
         if (!p.alive || hypot(p.x - item.x, p.y - item.y) > TANK_R + 16) continue;
-        givePowerup(p, item.key);
+        givePowerup(p, item.key, after);
         item = null;
         itemT = testMode ? 3 : ITEM_NEXT;
         return;
@@ -3625,7 +3630,7 @@
       else if (testMode) text('TEST MODE · 1–9 power-ups · R spawn item · 0 clear', VW / 2, VH - 20, 11, 'center', '#ffd166', 800);
       const ms = myPing();
       const net = role === 'host' ? 'ONLINE · HOST   ·   ' : role === 'guest' ? 'ONLINE · GUEST   ·   ' : '';
-      const tab = humans().length > 1 && !touchMode ? 'TAB stats   ·   ' : '';
+      const tab = !touchMode ? 'TAB stats   ·   ' : '';
       const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}${tab}P / ESC pause`;
       const hx = VW - (touchMode ? 18 : 58);
       if (hint) text(hint, hx, VH - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
@@ -3649,10 +3654,12 @@
     // Tab: everyone's stats for this game
     function drawStatsBoard() {
       const hs = humans();
-      if (!showBoard || hs.length < 2) return;
+      if (!showBoard || !hs.length) return;
       const online = role !== 'local';
       const cols = ['KILLS', 'DEATHS', 'SHOTS', 'ITEMS', ...(online ? ['PING'] : [])];
-      const w = 150 + cols.length * 74, h = 62 + hs.length * 30, x0 = (VW - w) / 2, y0 = (VH - h) / 2;
+      // the enemy tanks destroyed so far this run (not in versus: no bots there)
+      const foes = mode === 'versus' ? null : ENEMY_KEYS.filter(k => stats.kills[k]).map(k => [k, stats.kills[k]]);
+      const w = 150 + cols.length * 74, h = 62 + hs.length * 30 + (foes ? 74 : 0), x0 = (VW - w) / 2, y0 = (VH - h) / 2;
       ctx.save();
       ctx.fillStyle = 'rgba(25, 8, 4, 0.88)';
       roundRect(ctx, x0, y0, w, h, 12);
@@ -3676,6 +3683,19 @@
           text(p.pid === 0 ? 'host' : ms >= 0 ? `${ms} ms` : '–', x0 + 186 + 4 * 74, y, 13, 'center', p.pid === 0 ? '#ffd9b0' : ms >= 0 ? pingColor(ms) : '#ffd9b0', 700);
         }
       });
+      if (foes) {
+        const yl = y0 + 56 + hs.length * 30 + 10;
+        ctx.fillStyle = 'rgba(255, 183, 3, 0.35)';
+        ctx.fillRect(x0 + 20, yl - 14, w - 40, 1);
+        text('DESTROYED', x0 + 20, yl + 6, 11, 'left', '#ffd9b0', 700);
+        if (!foes.length) text('none yet', x0 + 20, yl + 34, 13, 'left', 'rgba(255,230,210,0.6)', 600);
+        const gap = Math.min(78, (w - 60) / Math.max(1, foes.length));
+        foes.forEach(([k, n], i) => {
+          const x = x0 + 40 + i * gap, y = yl + 34;
+          drawTank(ctx, x, y, 0, -Math.PI / 2, TYPES[k], 1, 0, 0.55);
+          text(`× ${n}`, x + 16, y, 13, 'left', '#fff', 800);
+        });
+      }
       ctx.restore();
     }
 
