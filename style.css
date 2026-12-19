@@ -509,6 +509,38 @@ body {
     pointer-events: none;
 }
 
+.vt-pstats {
+    margin: 10px auto 6px;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.vt-pstats th {
+    color: #ffd9b0;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 12px;
+}
+
+.vt-pstats td {
+    padding: 4px 12px;
+    text-align: center;
+    font-weight: 700;
+}
+
+.vt-pstats td:first-child {
+    text-align: left;
+    white-space: nowrap;
+}
+
+.vt-pstats td i {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-right: 7px;
+}
+
 .vt-tabs {
     display: flex;
     justify-content: center;

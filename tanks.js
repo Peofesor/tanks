@@ -997,6 +997,8 @@
     conns: new Map(),     // host: pid -> connection to that guest
     onJoin: null,         // host: () => free pid for a new guest, or -1 to turn it away
     seen: new Map(),      // host: pid -> when we last heard from that guest
+    ping: new Map(),      // host: pid -> that guest's round trip time in ms
+    rtt: -1,              // guest: our round trip time to the host in ms
     watch: 0, alive: 0,
     onData: null,
     onStatus: null,
@@ -1027,6 +1029,11 @@
     attach(c) {
       this.conn = c;
       c.on('data', d => {
+        if (d.t === 'ko') {
+          const ms = performance.now() - d.c;
+          this.rtt = this.rtt < 0 ? ms : this.rtt * 0.7 + ms * 0.3;
+          return;
+        }
         if (this.stats) this.stats.push(['in', Date.now(), JSON.stringify(d).length, d.t]);
         if (this.conn === c && this.onData) this.onData(d);
       });
@@ -1036,6 +1043,7 @@
     // Host: a guest's connection opened. It gets a player slot or is turned away.
     admit(c) {
       const pid = this.onJoin ? this.onJoin() : -1;
+      if (pid >= 0) this.ping.delete(pid);
       if (pid < 0) {
         try { c.send({ t: 'full' }); } catch (e) { /* ignore */ }
         setTimeout(() => { try { c.close(); } catch (e) { /* ignore */ } }, 400);
@@ -1047,7 +1055,12 @@
         if (this.conns.get(pid) !== c) return;
         this.seen.set(pid, Date.now());
         if (d.t === 'bye') { this.drop(pid); return; }
-        if (d.t === 'ka') return;
+        if (d.t === 'ka') {
+          // echo the guest's clock so it can time the round trip; it reports the result back
+          if (d.c !== undefined && c.open) c.send({ t: 'ko', c: d.c });
+          if (d.r >= 0) this.ping.set(pid, d.r);
+          return;
+        }
         if (this.stats) this.stats.push(['in', Date.now(), JSON.stringify(d).length, d.t, pid]);
         if (this.onData) this.onData(d, pid);
       });
@@ -1134,7 +1147,10 @@
           if (this.peer !== peer) { c.close(); return; }
           this.attach(c);
           clearInterval(this.alive);
-          this.alive = setInterval(() => { if (this.conn && this.conn.open) this.conn.send({ t: 'ka' }); }, 1000);
+          this.rtt = -1;
+          this.alive = setInterval(() => {
+            if (this.conn && this.conn.open) this.conn.send({ t: 'ka', c: performance.now(), r: Math.round(this.rtt) });
+          }, 1000);
           this.status('connected');
         });
         c.on('close', () => { if (this.conn !== c && this.peer === peer) fail('The host closed the game.'); });
@@ -1217,6 +1233,11 @@
     let stats = { kills: {}, from: 1, runTime: 0 };
     let vs = { round: 1, wins: [0, 0, 0, 0], roundWinner: -1, order: 0, endT: 0 };
     let activePids = [0];                    // the players taking part in this game
+    // per player this game: kills, deaths, shots, items
+    const newPStats = () => [0, 1, 2, 3].map(() => ({ k: 0, d: 0, s: 0, i: 0 }));
+    let pstats = newPStats();
+    let pings = [-1, -1, -1, -1];            // guest: everyone's ping, as the host reports it
+    let showBoard = false;                   // Tab held: the stats table
     let myPid = 0;                           // guest: our slot, as the host assigned it
     // host: who sits in which slot of the online lobby; slot 0 is the host
     const lobby = { slots: [true, false, false, false], ready: [true, false, false, false], mode: 'coop' };
@@ -1659,6 +1680,7 @@
         return false;
       }
       const spec = shotSpec(t);
+      if (t.pid !== undefined) pstats[t.pid].s++;
       const angles = t.weapon === 'triple' ? [a - 0.22, a, a + 0.22] : [a];
       for (const aa of angles) {
         bullets.push({
@@ -1683,7 +1705,15 @@
       return true;
     }
 
-    function killTank(t) {
+    // the player behind a shell or mine: its owner, or the owner of the buddy turret that fired it
+    function creditOf(o) {
+      if (!o) return null;
+      if (o.pid !== undefined) return o;
+      if (o.buddyOf) return humans().find(p => p.id === o.buddyOf) || null;
+      return null;
+    }
+
+    function killTank(t, by) {
       if (!t.alive) return;
       if (t.shield) {
         t.shield = false;
@@ -1693,6 +1723,9 @@
       }
       if (t.shieldT > 0) return;
       t.alive = false;
+      const killer = creditOf(by);
+      if (t.pid !== undefined) pstats[t.pid].d++;
+      if (killer && killer !== t && killer.team !== t.team && !t.buddyOf) pstats[killer.pid].k++;
       emit('x', t.x, t.y, 0);
       emit('w', t.x, t.y, t.body, t.turret + rand(-0.6, 0.6));
       if (t.team === 1) {
@@ -1709,7 +1742,7 @@
       m.owner.minesOut = Math.max(0, m.owner.minesOut - 1);
       emit('x', m.x, m.y, 1);
       for (const t of tanks) {
-        if (t.alive && hypot(t.x - m.x, t.y - m.y) < MINE_RADIUS + TANK_R * 0.4) killTank(t);
+        if (t.alive && hypot(t.x - m.x, t.y - m.y) < MINE_RADIUS + TANK_R * 0.4) killTank(t, m.owner);
       }
       const c0 = Math.floor((m.x - MINE_RADIUS) / TILE), c1 = Math.floor((m.x + MINE_RADIUS) / TILE);
       const r0 = Math.floor((m.y - MINE_RADIUS) / TILE), r1 = Math.floor((m.y + MINE_RADIUS) / TILE);
@@ -1912,7 +1945,7 @@
           if (b.owner && b.owner.buddyOf && (t.id === b.owner.buddyOf || t === b.owner)) continue;
           if ((b.x - t.x) ** 2 + (b.y - t.y) ** 2 < (TANK_R + b.r) ** 2) {
             killBullet(b, false);
-            killTank(t);
+            killTank(t, b.owner);
             break;
           }
         }
@@ -1979,6 +2012,7 @@
       else if (key === 'turbo') t.turboT = pu.time;
       else if (key === 'ammo') t.ammoT = pu.time;
       else if (key === 'buddy') spawnBuddy(t);
+      if (t.pid !== undefined) pstats[t.pid].i++;
       emit('u', t.x, t.y, POWERUP_KEYS.indexOf(key));
     }
 
@@ -2241,7 +2275,7 @@
     }
 
     // ---------------- human players ----------------
-    function updatePlayerTank(t, inp, dt) {
+    function updatePlayerTank(t, inp, dt, armed = true) {
       const mx = (inp.right ? 1 : 0) - (inp.left ? 1 : 0) + inp.padX;
       const my = (inp.down ? 1 : 0) - (inp.up ? 1 : 0) + inp.padY;
       drive(t, mx, my, dt);
@@ -2251,8 +2285,8 @@
         if (inp.padAim !== null) t.turret += clamp(angDiff(inp.padAim, t.turret), -14 * dt, 14 * dt);
         t.turret += ((inp.turnR ? 1 : 0) - (inp.turnL ? 1 : 0)) * 3.4 * dt;
       }
-      if (inp.fire) { inp.fire = false; fire(t); }
-      if (inp.mine) { inp.mine = false; layMine(t); }
+      if (inp.fire) { inp.fire = false; if (armed) fire(t); }
+      if (inp.mine) { inp.mine = false; if (armed) layMine(t); }
     }
 
     function pressFire(pid) {
@@ -2330,6 +2364,7 @@
       unlockAudio();
       mode = m;
       pickPlayers(m);
+      pstats = newPStats();
       lives = 3;
       score = 0;
       stats = { kills: {}, from, runTime: 0 };
@@ -2343,6 +2378,7 @@
       unlockAudio();
       mode = 'versus';
       pickPlayers('versus');
+      pstats = newPStats();
       vs = { round: 1, wins: [0, 0, 0, 0], roundWinner: -1, order: Math.floor(Math.random() * VS_MAPS.length), endT: 0 };
       stats = { kills: {}, from: 1, runTime: 0 };
       resetInputs();
@@ -2469,7 +2505,9 @@
         if (t.shieldT > 0) t.shieldT -= dt;
         if (t.def.cloak) t.cloak = clamp(t.cloak + (t.reveal > 0 ? -dt * 6 : dt * 0.8), 0, 1);
         if (t.pid !== undefined && !demo) {
-          if (state === 'play') updatePlayerTank(t, inputs[t.pid], dt); else drive(t, 0, 0, dt);
+          // after a cleared mission or a versus round you can still drive around (but not shoot)
+          if (state === 'play' || state === 'clear' || state === 'roundEnd') updatePlayerTank(t, inputs[t.pid], dt, state === 'play');
+          else drive(t, 0, 0, dt);
         } else if (t.dummy) {
           drive(t, 0, 0, dt);
         } else {
@@ -2582,6 +2620,8 @@
       // the run so far, so a guest can save it too (even if the host leaves)
       s.kl = stats.kills;
       s.rt = Math.round(stats.runTime);
+      s.ps = pstats.map(p => [p.k, p.d, p.s, p.i]);
+      s.pg = [0, 1, 2, 3].map(pid => (pid === 0 ? 0 : Net.ping.has(pid) ? Math.round(Net.ping.get(pid)) : -1));
       if (testMode) s.tm = 1;
       if (state === 'over' || state === 'win' || state === 'vsover') s.fin = ui.finished ? 1 : 0;
       netEvents = [];
@@ -2655,6 +2695,8 @@
       if (s.g && (s.gv === undefined || s.gv > guestGridVer)) applyGrid(s);
       if (s.kl) stats.kills = s.kl;
       if (s.rt !== undefined) stats.runTime = s.rt;
+      if (s.ps) pstats = s.ps.map(([k, d, sh, i]) => ({ k, d, s: sh, i }));
+      if (s.pg) { pings = s.pg; if (myPid > 0 && Net.rtt >= 0) pings[myPid] = Math.round(Net.rtt); }
       if (s.fin !== undefined) ui.finished = !!s.fin;
       ui.hostTest = !!s.tm;
       if (s.st !== state) {
@@ -2867,6 +2909,7 @@
       if (!demo) drawHud();
       if (state === 'play' && !demo) drawAim();
       drawBanner();
+      if (!demo && state !== 'menu' && state !== 'lobby') drawStatsBoard();
     }
 
     function drawTankInstance(t) {
@@ -3431,9 +3474,60 @@
       }
       if (mode === 'playground') text('1–9 power-ups · R refill items · 0 clear', W / 2, H - 20, 11, 'center', '#ffd166', 800);
       else if (testMode) text('TEST MODE · 1–9 power-ups · R spawn item · 0 clear', W / 2, H - 20, 11, 'center', '#ffd166', 800);
+      const ms = myPing();
       const net = role === 'host' ? 'ONLINE · HOST   ·   ' : role === 'guest' ? 'ONLINE · GUEST   ·   ' : '';
-      const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}P / ESC pause`;
-      if (hint) text(hint, W - (touchMode ? 18 : 58), H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
+      const tab = humans().length > 1 && !touchMode ? 'TAB stats   ·   ' : '';
+      const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}${tab}P / ESC pause`;
+      const hx = W - (touchMode ? 18 : 58);
+      if (hint) text(hint, hx, H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
+      // the ping sits above the hint, coloured by how good it is
+      if (ms >= 0) text(`PING ${ms} ms`, hx, H - 40, 11, 'right', pingColor(ms), 800);
+    }
+
+    // guest: our own round trip; host: the slowest guest's
+    function myPing() {
+      if (role === 'guest') return Net.rtt >= 0 ? Math.round(Net.rtt) : -1;
+      if (role === 'host') return Math.max(-1, ...[1, 2, 3].map(pid => (lobby.slots[pid] && Net.ping.has(pid) ? Math.round(Net.ping.get(pid)) : -1)));
+      return -1;
+    }
+    const pingColor = ms => (ms < 80 ? '#8ac926' : ms < 150 ? '#ffd166' : '#ff5a5f');
+    function pingOf(pid) {
+      if (role === 'host') return pid === 0 ? 0 : Net.ping.has(pid) ? Math.round(Net.ping.get(pid)) : -1;
+      if (role === 'guest') return pid === myPid && Net.rtt >= 0 ? Math.round(Net.rtt) : pings[pid];
+      return -1;
+    }
+
+    // Tab: everyone's stats for this game
+    function drawStatsBoard() {
+      const hs = humans();
+      if (!showBoard || hs.length < 2) return;
+      const online = role !== 'local';
+      const cols = ['KILLS', 'DEATHS', 'SHOTS', 'ITEMS', ...(online ? ['PING'] : [])];
+      const w = 150 + cols.length * 74, h = 62 + hs.length * 30, x0 = (W - w) / 2, y0 = (H - h) / 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(25, 8, 4, 0.88)';
+      roundRect(ctx, x0, y0, w, h, 12);
+      ctx.fill();
+      ctx.strokeStyle = '#ffb703';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      text('STATS', x0 + 20, y0 + 24, 14, 'left', '#ffb703', 800);
+      cols.forEach((c, i) => text(c, x0 + 186 + i * 74, y0 + 24, 11, 'center', '#ffd9b0', 700));
+      hs.forEach((p, r) => {
+        const y = y0 + 56 + r * 30, st = pstats[p.pid];
+        ctx.beginPath();
+        ctx.arc(x0 + 26, y, 6, 0, TAU);
+        ctx.fillStyle = p.def.color;
+        ctx.fill();
+        text(`Player ${p.pid + 1}${p.pid === localPid() && online ? ' (you)' : ''}`, x0 + 40, y, 13, 'left', '#fff', 700);
+        const vals = [st.k, st.d, st.s, st.i];
+        vals.forEach((v, i) => text(String(v), x0 + 186 + i * 74, y, 14, 'center', '#fff', 800));
+        if (online) {
+          const ms = pingOf(p.pid);
+          text(p.pid === 0 ? 'host' : ms >= 0 ? `${ms} ms` : '–', x0 + 186 + 4 * 74, y, 13, 'center', p.pid === 0 ? '#ffd9b0' : ms >= 0 ? pingColor(ms) : '#ffd9b0', 700);
+        }
+      });
+      ctx.restore();
     }
 
     // Enemy types destroyed in this mission, with counts.
@@ -3541,6 +3635,17 @@
         <div><b style="color:${TYPES.player.color}">Player 1</b><div class="vt-keys">${P1_KEYS}</div></div>
         <div><b style="color:${TYPES.player2.color}">Player 2</b><div class="vt-keys">${P2_KEYS}</div><p class="vt-small">…or plug in a gamepad.</p></div>
       </div>`;
+    }
+
+    // per-player stats on the end screens of games with more than one player
+    function playerStatsHtml() {
+      const hs = humans();
+      if (hs.length < 2) return '';
+      const rows = hs.map(p => {
+        const st = pstats[p.pid];
+        return `<tr><td><i style="background:${p.def.color}"></i>Player ${p.pid + 1}${p.pid === localPid() && role !== 'local' ? ' (you)' : ''}</td><td>${st.k}</td><td>${st.d}</td><td>${st.s}</td><td>${st.i}</td></tr>`;
+      }).join('');
+      return `<table class="vt-pstats"><tr><th></th><th>Kills</th><th>Deaths</th><th>Shots</th><th>Items</th></tr>${rows}</table>`;
     }
 
     function killsHtml() {
@@ -3697,11 +3802,11 @@
             : btn('retry', `Retry · Mission ${checkpointFor(mode)}`) + btn('menu', 'Menu');
           const left = ui.orphan ? '<p class="vt-notice">The host left the game. You can still save your score.</p>' : '';
           return `<h2>${ui.finished ? 'RUN COMPLETE' : 'GAME OVER'}</h2>${left}
-            <p class="vt-sub">Mission ${mission} · Score <b>${fmt(score)}</b></p>${killsHtml()}${submit}
+            <p class="vt-sub">Mission ${mission} · Score <b>${fmt(score)}</b></p>${playerStatsHtml()}${killsHtml()}${submit}
             ${ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : ''}<div class="vt-btns">${buttons}</div>`;
         }
         case 'win':
-          return `<h2>VENUS IS YOURS</h2><p class="vt-sub">All ${CAMPAIGN_LENGTH} missions cleared · Score <b>${fmt(score)}</b></p>${killsHtml()}
+          return `<h2>VENUS IS YOURS</h2><p class="vt-sub">All ${CAMPAIGN_LENGTH} missions cleared · Score <b>${fmt(score)}</b></p>${playerStatsHtml()}${killsHtml()}
             <div class="vt-btns">${guest ? waiting : btn('endless', 'Endless mode') + btn('finish', 'Finish & submit')}</div>`;
         case 'vsover': {
           const w = Math.max(0, vs.wins.findIndex(x => x >= VS_TARGET));
@@ -3709,7 +3814,7 @@
           const buttons = guest ? waiting + btn('leave', 'Leave')
             : host ? btn('rematch', 'Rematch') + btn('lobby', 'Back to lobby')
             : btn('rematch', 'Rematch') + btn('menu', 'Menu');
-          return `<h2 style="color:${def.color}">PLAYER ${w + 1} WINS</h2><p class="vt-sub">${scoreLine()}</p><div class="vt-btns">${buttons}</div>`;
+          return `<h2 style="color:${def.color}">PLAYER ${w + 1} WINS</h2><p class="vt-sub">${scoreLine()}</p>${playerStatsHtml()}<div class="vt-btns">${buttons}</div>`;
         }
       }
       return '';
@@ -4098,6 +4203,11 @@
       return e => {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
         const code = e.code;
+        if (code === 'Tab' && !demo && state !== 'menu' && state !== 'lobby') {
+          showBoard = down;
+          e.preventDefault();
+          return;
+        }
         const two = local2P();
         const me = inputs[localPid()];
         if (PRIMARY[code]) {
@@ -4197,6 +4307,7 @@
       on(window, 'keyup', keyHandler(false));
       on(window, 'blur', () => {
         resetInputs();
+        showBoard = false;
         if (role === 'local') pause();
       });
       on(document, 'visibilitychange', () => { if (document.hidden && role === 'local') pause(); });
