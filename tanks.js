@@ -20,7 +20,7 @@
   const CAMPAIGN_LENGTH = 20;
   const STEP = 1 / 120;
   const SAVE_KEY = 'venusTanks.v1';
-  const VS_TARGET = 2;                 // round wins needed in versus (best of three)
+  const VS_TARGET = 2, VS_TARGET_ONLINE = 3;   // round wins needed in versus: best of three, online best of five
   const CLEAR_TIME = 5.5;              // seconds the mission-clear screen stays up
   const MUSIC_VOL = 0.45;              // music level relative to the effects
   const SNAP_RATE = 1 / 30;            // online snapshots per second (host -> guest)
@@ -567,10 +567,124 @@
       '.....x...........xx...',
     ],
   ];
-  const VS_MAPS = VS_HALVES.map(top => {
-    const bottom = top.slice().reverse().map(row => row.split('').reverse().join('').replace('P', 'Q'));
-    return top.concat(bottom);
-  });
+  // point-symmetric (2 players): the bottom half is the top half rotated by 180 degrees
+  const halfMap = top => top.concat(top.slice().reverse().map(row => row.split('').reverse().join('').replace('P', 'Q')));
+  // mirrored both ways (up to 4 players, every corner the same): only the top-left quarter is drawn.
+  // P = player 1 top left, Q = player 2 bottom right, R = player 3 top right, S = player 4 bottom left.
+  const quadMap = q => {
+    const top = q.map(row => row + row.split('').reverse().join('').replace('P', 'R'));
+    return top.concat(top.slice().reverse().map(row => row.replace('P', 'S').replace('R', 'Q')));
+  };
+  const VS_MAPS = VS_HALVES.map(halfMap);
+  // n: the player counts an arena is made for. Small arenas are shown larger, big ones smaller.
+  const ARENAS = [
+    ...['Twin Bunkers', 'Lava Gate', 'Pillars', 'Trenches', 'Crate Yard'].map((name, i) => ({ name, cols: 24, rows: 16, n: [2], map: VS_MAPS[i] })),
+    { name: 'Knife Fight', cols: 18, rows: 12, n: [2], map: halfMap([
+      '................',
+      '.P..............',
+      '.....#.....x....',
+      '.....#..........',
+      '..x.....##......',
+    ]) },
+    { name: 'Lava Ring', cols: 18, rows: 12, n: [2], map: halfMap([
+      '................',
+      '.P..............',
+      '....~~~~..~~~...',
+      '....~...........',
+      '....~....xx.....',
+    ]) },
+    { name: 'Crate Grid', cols: 18, rows: 12, n: [2], map: halfMap([
+      '................',
+      '.P..............',
+      '...xx..xx..xx...',
+      '...xx..xx..xx...',
+      '................',
+    ]) },
+    { name: 'Long Walls', cols: 18, rows: 12, n: [2], map: halfMap([
+      '................',
+      '.P..............',
+      '................',
+      '...#########....',
+      '................',
+    ]) },
+    { name: 'Crossroads', cols: 24, rows: 16, n: [2, 3], map: quadMap([
+      '...........',
+      '.P.........',
+      '...........',
+      '...##...#..',
+      '...#.......',
+      '.......x...',
+      '.....x.....',
+    ]) },
+    { name: 'Lava Cross', cols: 24, rows: 16, n: [2, 3], map: quadMap([
+      '...........',
+      '.P.........',
+      '..........~',
+      '...#......~',
+      '..........~',
+      '...........',
+      '....~~~~...',
+    ]) },
+    { name: 'Fortress', cols: 30, rows: 20, n: [3, 4], map: quadMap([
+      '..............',
+      '.P............',
+      '..............',
+      '....#.........',
+      '....#.....###.',
+      '....#.....#...',
+      '..........#...',
+      '.......x..#...',
+      '..............',
+    ]) },
+    { name: 'Mirror Maze', cols: 30, rows: 20, n: [3, 4], map: quadMap([
+      '..............',
+      '.P............',
+      '...#....#.....',
+      '...#....#..x..',
+      '......#.......',
+      '..x...#...#...',
+      '..........#...',
+      '....#.........',
+      '....#....x....',
+    ]) },
+    { name: 'Lava Islands', cols: 30, rows: 20, n: [3, 4], map: quadMap([
+      '..............',
+      '.P............',
+      '.......~~.....',
+      '...xx..~~.....',
+      '...xx.........',
+      '..........~~~.',
+      '.~~.......~...',
+      '.~~...#.......',
+      '......#.......',
+    ]) },
+    { name: 'Battlefield', cols: 36, rows: 24, n: [4], map: quadMap([
+      '.................',
+      '.P...............',
+      '.................',
+      '....##.....#.....',
+      '....#......#.....',
+      '...........#.....',
+      '.......xx........',
+      '.......xx.....~~~',
+      '..............~..',
+      '...#..........~..',
+      '...#.............',
+    ]) },
+    { name: 'Pillar Hall', cols: 36, rows: 24, n: [4], map: quadMap([
+      '.................',
+      '.P...............',
+      '.................',
+      '...#...#...#...#.',
+      '.................',
+      '.....x...x...x...',
+      '.................',
+      '...#...#...#...#.',
+      '.................',
+      '.....x...x...x...',
+      '.................',
+    ]) },
+  ];
 
   // Endless mode: random symmetric arenas once the campaign is beaten.
   function generateMap(n) {
@@ -869,10 +983,10 @@
     ctx.closePath();
   }
 
-  function makeLayer(dpr) {
+  function makeLayer(dpr, w = W, h = H) {
     const c = document.createElement('canvas');
-    c.width = W * dpr;
-    c.height = H * dpr;
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
     const x = c.getContext('2d');
     x.setTransform(dpr, 0, 0, dpr, 0, 0);
     return { c, x };
@@ -1193,14 +1307,18 @@
   // The game
   // ------------------------------------------------------------------
   function create(canvas, opts = {}) {
+    // The view is always 960x640; the world (in tiles of 40) may be smaller or larger and is
+    // zoomed to fill it. Versus arenas come in 18x12, 24x16, 30x20 and 36x24.
+    const VW = 960, VH = 640;
+    let COLS = 24, ROWS = 16, W = VW, H = VH, zoom = 1;
     const demo = !!opts.demo;
     const overlay = opts.overlay || null;
     const board = makeBoard(opts.leaderboard);
     const ctx = canvas.getContext('2d');
     // pixels per game unit: follows how large the canvas is shown (see fitResolution)
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = W * dpr;
-    canvas.height = H * dpr;
+    canvas.width = VW * dpr;
+    canvas.height = VH * dpr;
 
     const save = demo ? Object.assign({}, DEFAULT_SAVE) : loadSave();
     if (!demo) {
@@ -1238,6 +1356,7 @@
     let pstats = newPStats();
     let pings = [-1, -1, -1, -1];            // guest: everyone's ping, as the host reports it
     let showBoard = false;                   // Tab held: the stats table
+    let arenaName = '';                      // versus: the current arena
     let myPid = 0;                           // guest: our slot, as the host assigned it
     // host: who sits in which slot of the online lobby; slot 0 is the host
     const lobby = { slots: [true, false, false, false], ready: [true, false, false, false], mode: 'coop' };
@@ -1254,7 +1373,7 @@
     const guestTanks = new Map();
     const ui = { view: 'main', code: '', net: '', error: '', notice: '', boardMode: 'solo', board: null, name: save.name || '', submitted: false, submitting: false, finished: false };
 
-    const ground = makeLayer(dpr), decals = makeLayer(dpr), walls = makeLayer(dpr);
+    const ground = makeLayer(dpr * zoom, W, H), decals = makeLayer(dpr * zoom, W, H), walls = makeLayer(dpr * zoom, W, H);
     let wallsDirty = true;
 
     const makeInput = () => ({
@@ -1265,7 +1384,8 @@
     const inputs = [makeInput(), makeInput(), makeInput(), makeInput()];
     const padPrev = [{}, {}];
 
-    const localPid = () => (role === 'guest' ? myPid : 0);
+    const vsTarget = () => (role === 'local' ? VS_TARGET : VS_TARGET_ONLINE);
+    const localPid = () => (role === 'guest' ? Math.max(0, myPid) : 0);   // -1 until the host assigns a slot
     const local2P = () => role === 'local' && !demo && (mode === 'coop' || mode === 'versus');
     const humans = () => players.filter(Boolean);
 
@@ -1275,7 +1395,22 @@
     const blocksShell = t => t === WALL || t === CRATE;
 
     // ---------------- level setup ----------------
-    function parseMap(rows) {
+    // a new world size: fresh grid and layers at the new zoom
+    function setWorld(cols, rows) {
+      if (cols === COLS && rows === ROWS) return false;
+      COLS = cols; ROWS = rows; W = cols * TILE; H = rows * TILE; zoom = VW / W;
+      grid = new Uint8Array(COLS * ROWS);
+      for (const L of [ground, decals, walls]) {
+        const n = makeLayer(dpr * zoom, W, H);
+        L.c = n.c;
+        L.x = n.x;
+      }
+      wallsDirty = true;
+      return true;
+    }
+
+    function parseMap(rows, cols = 24, nrows = 16) {
+      setWorld(cols, nrows);
       grid = new Uint8Array(COLS * ROWS);
       for (let r = 0; r < ROWS; r++) {
         for (let c = 0; c < COLS; c++) {
@@ -1284,7 +1419,7 @@
       }
       spawns = [];
       rows.forEach((row, r) => {
-        for (let c = 0; c < 22; c++) {
+        for (let c = 0; c < COLS - 2; c++) {
           const ch = row[c] || '.';
           const idx = (r + 1) * COLS + (c + 1);
           if (ch === '#') grid[idx] = WALL;
@@ -1292,6 +1427,8 @@
           else if (ch === '~') grid[idx] = LAVA;
           else if (ch === 'P') spawns.push({ type: 'player', pid: 0, c: c + 1, r: r + 1 });
           else if (ch === 'Q') spawns.push({ type: 'player2', pid: 1, c: c + 1, r: r + 1 });
+          else if (ch === 'R') spawns.push({ type: 'player3', pid: 2, c: c + 1, r: r + 1 });
+          else if (ch === 'S') spawns.push({ type: 'player4', pid: 3, c: c + 1, r: r + 1 });
           else if (TYPES[ch]) spawns.push({ type: ch, c: c + 1, r: r + 1 });
         }
       });
@@ -1355,8 +1492,12 @@
       spawnTanks();
     }
 
+    // the arenas made for this many players, in a random order that the rounds walk through
+    const arenaPool = () => ARENAS.filter(a => a.n.includes(clamp(activePids.length, 2, 4)));
     function loadArena() {
-      parseMap(VS_MAPS[(vs.order + vs.round) % VS_MAPS.length]);
+      const pool = arenaPool(), a = pool[(vs.order + vs.round) % pool.length];
+      arenaName = a.name;
+      parseMap(a.map, a.cols, a.rows);
       addPlayerSpawns();
       newLevelVisuals(100 + vs.round);
       spawnTanks();
@@ -2290,12 +2431,12 @@
     }
 
     function pressFire(pid) {
-      if (role === 'guest') { inputs[myPid].fireN++; sendInputNow(); }
+      if (role === 'guest') { inputs[localPid()].fireN++; sendInputNow(); }
       else inputs[pid].fire = true;
     }
     function pressMine(pid) {
       if (role === 'guest') {
-        inputs[myPid].mineN++;
+        inputs[localPid()].mineN++;
         sendInputNow();
         predictMine();
       } else inputs[pid].mine = true;
@@ -2379,7 +2520,7 @@
       mode = 'versus';
       pickPlayers('versus');
       pstats = newPStats();
-      vs = { round: 1, wins: [0, 0, 0, 0], roundWinner: -1, order: Math.floor(Math.random() * VS_MAPS.length), endT: 0 };
+      vs = { round: 1, wins: [0, 0, 0, 0], roundWinner: -1, order: Math.floor(Math.random() * 1000), endT: 0 };
       stats = { kills: {}, from: 1, runTime: 0 };
       resetInputs();
       loadArena();
@@ -2552,7 +2693,7 @@
           setState('clear');
         }
       } else if (state === 'roundEnd' && stateT > 2.6) {
-        if (vs.wins.some(w => w >= VS_TARGET)) { setState('vsover'); return; }
+        if (vs.wins.some(w => w >= vsTarget())) { setState('vsover'); return; }
         vs.round++;
         vs.endT = 0;
         loadArena();
@@ -2618,6 +2759,9 @@
       };
       if (gridVer !== sentGridVer) { s.g = Array.from(grid).join(''); s.gv = gridVer; sentGridVer = gridVer; }
       // the run so far, so a guest can save it too (even if the host leaves)
+      s.wc = COLS;
+      s.wr = ROWS;
+      if (mode === 'versus') s.an = arenaName;
       s.kl = stats.kills;
       s.rt = Math.round(stats.runTime);
       s.ps = pstats.map(p => [p.k, p.d, p.s, p.i]);
@@ -2647,6 +2791,7 @@
 
     // ---------------- online: guest side ----------------
     function sendInput() {
+      if (myPid < 0) return;           // the host hasn't told us our slot yet
       const i = inputs[myPid];
       Net.send({
         t: 'i', q: ++inputSeq, u: i.up ? 1 : 0, d: i.down ? 1 : 0, l: i.left ? 1 : 0, r: i.right ? 1 : 0,
@@ -2656,6 +2801,7 @@
     }
 
     function applyGrid(s) {
+      if (s.g.length !== grid.length) return;   // from an arena of another size
       for (let i = 0; i < grid.length; i++) grid[i] = s.g.charCodeAt(i) - 48;
       guestGridVer = s.gv ?? guestGridVer;
       wallsDirty = true;
@@ -2676,6 +2822,8 @@
         const off = performance.now() - s.ht;
         clockOff = clockOff === null || off < clockOff ? off : clockOff + (off - clockOff) * 0.01;
       }
+      if (s.wc && setWorld(s.wc, s.wr)) { guestGridVer = -1; renderGround(groundSeed); }
+      if (s.an !== undefined) arenaName = s.an;
       if (s.lv !== levelId) {
         levelId = s.lv;
         renderGround(s.mode === 'versus' ? 100 + s.vs[0] : s.m);
@@ -2891,7 +3039,7 @@
 
     // ---------------- rendering ----------------
     function render() {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
       ctx.save();
       if (shake > 0) ctx.translate(rand(-shake, shake) * 0.5, rand(-shake, shake) * 0.5);
       ctx.drawImage(ground.c, 0, 0, W, H);
@@ -2905,9 +3053,10 @@
       for (const t of tanks) if (t.alive) drawTankInstance(t);
       drawBullets();
       drawParticles();
-      ctx.restore();
-      if (!demo) drawHud();
       if (state === 'play' && !demo) drawAim();
+      ctx.restore();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (!demo) drawHud();
       drawBanner();
       if (!demo && state !== 'menu' && state !== 'lobby') drawStatsBoard();
     }
@@ -3402,29 +3551,29 @@
         text(`ROUND ${vs.round}`, 18, 21, 16);
         const hs = humans();
         if (hs.length === 2) {
-          drawTank(ctx, W / 2 - 70, 21, 0, 0, hs[0].def, 1, 0, 0.55);
-          text(`${vs.wins[hs[0].pid]}  :  ${vs.wins[hs[1].pid]}`, W / 2, 21, 18, 'center', '#fff', 800);
-          drawTank(ctx, W / 2 + 70, 21, 0, Math.PI, hs[1].def, 1, 0, 0.55);
+          drawTank(ctx, VW / 2 - 70, 21, 0, 0, hs[0].def, 1, 0, 0.55);
+          text(`${vs.wins[hs[0].pid]}  :  ${vs.wins[hs[1].pid]}`, VW / 2, 21, 18, 'center', '#fff', 800);
+          drawTank(ctx, VW / 2 + 70, 21, 0, Math.PI, hs[1].def, 1, 0, 0.55);
         } else {
           hs.forEach((p, i) => {
-            const x = W / 2 + (i - (hs.length - 1) / 2) * 90;
+            const x = VW / 2 + (i - (hs.length - 1) / 2) * 90;
             drawTank(ctx, x - 14, 21, 0, 0, p.def, 1, 0, 0.55);
             text(String(vs.wins[p.pid]), x + 10, 21, 18, 'left', '#fff', 800);
           });
         }
-        text('BEST OF 3', W - 18, 21, 12, 'right', '#ffd9b0');
+        text(`BEST OF ${vsTarget() * 2 - 1}`, VW - 18, 21, 12, 'right', '#ffd9b0');
       } else if (mode === 'playground') {
         text('PLAYGROUND', 18, 21, 15);
-        text('Drive over the items to try them · the targets come back', W / 2, 21, 12, 'center', '#ffd9b0', 600);
+        text('Drive over the items to try them · the targets come back', VW / 2, 21, 12, 'center', '#ffd9b0', 600);
       } else {
         const label = mission > CAMPAIGN_LENGTH ? `MISSION ${mission} · ENDLESS` : `MISSION ${mission} / ${CAMPAIGN_LENGTH}`;
         text(label, 18, 21, 15);
         text(`SCORE ${fmt(score)}`, 260, 21, 15, 'left', '#ffb703');
-        text('LIVES', W / 2 + 60, 21, 12, 'right', '#ffd9b0');
-        for (let i = 0; i < Math.min(lives, 5); i++) drawTank(ctx, W / 2 + 80 + i * 26, 21, 0, 0, TYPES.player, 1, 0, 0.55);
-        if (lives > 5) text(`+${lives - 5}`, W / 2 + 80 + 5 * 26, 21, 12, 'left');
+        text('LIVES', VW / 2 + 60, 21, 12, 'right', '#ffd9b0');
+        for (let i = 0; i < Math.min(lives, 5); i++) drawTank(ctx, VW / 2 + 80 + i * 26, 21, 0, 0, TYPES.player, 1, 0, 0.55);
+        if (lives > 5) text(`+${lives - 5}`, VW / 2 + 80 + 5 * 26, 21, 12, 'left');
         const left = tanks.filter(t => t.alive && t.team === 1);
-        let x = W - (touchMode ? 64 : 18);   // leave room for the pause button on touch screens
+        let x = VW - (touchMode ? 64 : 18);   // leave room for the pause button on touch screens
         for (let i = left.length - 1; i >= 0; i--) {
           ctx.beginPath();
           ctx.arc(x - 6, 21, 7, 0, TAU);
@@ -3443,19 +3592,19 @@
       const bars = humans().length > 2 && players[localPid()] ? [players[localPid()]] : humans();
       for (const p of bars) {
         const multi = humans().length > 1;
-        text(multi ? `P${p.pid + 1}` : 'SHELLS', ax, H - 20, 12, 'left', multi ? p.def.color : '#ffd9b0', 800);
+        text(multi ? `P${p.pid + 1}` : 'SHELLS', ax, VH - 20, 12, 'left', multi ? p.def.color : '#ffd9b0', 800);
         const bx = ax + (multi ? 30 : 64);
         const cap = maxShells(p), free = cap - p.bulletsOut;
         for (let i = 0; i < cap; i++) {
           ctx.fillStyle = i < free ? (i >= p.def.bullets ? POWERUPS.ammo.color : '#dbe8ff') : 'rgba(255,255,255,0.15)';
-          roundRect(ctx, bx + i * 14, H - 26, 8, 13, 3);
+          roundRect(ctx, bx + i * 14, VH - 26, 8, 13, 3);
           ctx.fill();
         }
         const mx0 = bx + cap * 14 + 14;
         const freeM = p.def.mines - p.minesOut;
         for (let i = 0; i < p.def.mines; i++) {
           ctx.beginPath();
-          ctx.arc(mx0 + i * 18, H - 20, 6, 0, TAU);
+          ctx.arc(mx0 + i * 18, VH - 20, 6, 0, TAU);
           ctx.fillStyle = i < freeM ? '#ff3b30' : 'rgba(255,255,255,0.15)';
           ctx.fill();
         }
@@ -3466,22 +3615,22 @@
         if (p.turboT > 0) act.push(['turbo', `TURBO ${Math.ceil(p.turboT)}s`]);
         if (p.ammoT > 0) act.push(['ammo', `AMMO ${Math.ceil(p.ammoT)}s`]);
         act.forEach(([key, label], i) => {
-          const y = H - 46 - i * 20;
+          const y = VH - 46 - i * 20;
           drawPowerupBadge(key, ax + 8, y, 8, 0);
           text(label, ax + 22, y, 11, 'left', POWERUPS[key].color, 800);
         });
         ax += 230;
       }
-      if (mode === 'playground') text('1–9 power-ups · R refill items · 0 clear', W / 2, H - 20, 11, 'center', '#ffd166', 800);
-      else if (testMode) text('TEST MODE · 1–9 power-ups · R spawn item · 0 clear', W / 2, H - 20, 11, 'center', '#ffd166', 800);
+      if (mode === 'playground') text('1–9 power-ups · R refill items · 0 clear', VW / 2, VH - 20, 11, 'center', '#ffd166', 800);
+      else if (testMode) text('TEST MODE · 1–9 power-ups · R spawn item · 0 clear', VW / 2, VH - 20, 11, 'center', '#ffd166', 800);
       const ms = myPing();
       const net = role === 'host' ? 'ONLINE · HOST   ·   ' : role === 'guest' ? 'ONLINE · GUEST   ·   ' : '';
       const tab = humans().length > 1 && !touchMode ? 'TAB stats   ·   ' : '';
       const hint = touchMode ? net.replace(/ {3}· {3}$/, '') : `${net}${tab}P / ESC pause`;
-      const hx = W - (touchMode ? 18 : 58);
-      if (hint) text(hint, hx, H - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
+      const hx = VW - (touchMode ? 18 : 58);
+      if (hint) text(hint, hx, VH - 20, 11, 'right', 'rgba(255,230,210,0.75)', 600);
       // the ping sits above the hint, coloured by how good it is
-      if (ms >= 0) text(`PING ${ms} ms`, hx, H - 40, 11, 'right', pingColor(ms), 800);
+      if (ms >= 0) text(`PING ${ms} ms`, hx, VH - 40, 11, 'right', pingColor(ms), 800);
     }
 
     // guest: our own round trip; host: the slowest guest's
@@ -3503,7 +3652,7 @@
       if (!showBoard || hs.length < 2) return;
       const online = role !== 'local';
       const cols = ['KILLS', 'DEATHS', 'SHOTS', 'ITEMS', ...(online ? ['PING'] : [])];
-      const w = 150 + cols.length * 74, h = 62 + hs.length * 30, x0 = (W - w) / 2, y0 = (H - h) / 2;
+      const w = 150 + cols.length * 74, h = 62 + hs.length * 30, x0 = (VW - w) / 2, y0 = (VH - h) / 2;
       ctx.save();
       ctx.fillStyle = 'rgba(25, 8, 4, 0.88)';
       roundRect(ctx, x0, y0, w, h, 12);
@@ -3555,7 +3704,8 @@
         } else if (mode === 'versus') {
           title = `ROUND ${vs.round}`;
           const hs = humans();
-          sub = hs.length === 2 ? `Player ${hs[0].pid + 1}  ${scoreLine()}  Player ${hs[1].pid + 1}` : scoreLine();
+          sub = (arenaName ? `${arenaName}   ·   ` : '') +
+            (hs.length === 2 ? `Player ${hs[0].pid + 1}  ${scoreLine()}  Player ${hs[1].pid + 1}` : scoreLine());
         } else {
           title = `MISSION ${mission}`;
           const foes = tanks.filter(t => t.alive && t.team === 1);
@@ -3583,33 +3733,33 @@
       ctx.save();
       ctx.globalAlpha = clamp(t * 4, 0, 1);
       ctx.fillStyle = 'rgba(25, 8, 4, 0.72)';
-      ctx.fillRect(0, H / 2 - bandH / 2, W, bandH);
+      ctx.fillRect(0, VH / 2 - bandH / 2, VW, bandH);
       ctx.fillStyle = '#ffb703';
-      ctx.fillRect(0, H / 2 - bandH / 2, W, 3);
-      ctx.fillRect(0, H / 2 + bandH / 2 - 3, W, 3);
-      const ty = H / 2 - (icons ? 32 : 12);
-      text(title, W / 2, ty, demo ? 34 : 40, 'center', color, 800);
-      if (sub) text(sub, W / 2, ty + 36, 16, 'center', '#ffd9b0', 600);
+      ctx.fillRect(0, VH / 2 - bandH / 2, VW, 3);
+      ctx.fillRect(0, VH / 2 + bandH / 2 - 3, VW, 3);
+      const ty = VH / 2 - (icons ? 32 : 12);
+      text(title, VW / 2, ty, demo ? 34 : 40, 'center', color, 800);
+      if (sub) text(sub, VW / 2, ty + 36, 16, 'center', '#ffd9b0', 600);
       if (icons) {
-        const n = icons.length, gap = 44, x0 = W / 2 - (n - 1) * gap / 2;
-        icons.forEach((e, i) => drawTank(ctx, x0 + i * gap, H / 2 + 46, 0, -Math.PI / 2, e.def, 1, 0, 0.8));
+        const n = icons.length, gap = 44, x0 = VW / 2 - (n - 1) * gap / 2;
+        icons.forEach((e, i) => drawTank(ctx, x0 + i * gap, VH / 2 + 46, 0, -Math.PI / 2, e.def, 1, 0, 0.8));
       }
       ctx.restore();
     }
 
     function drawClearBanner(title, sub, kills, t) {
-      const bandH = 230, top = H / 2 - bandH / 2;
+      const bandH = 230, top = VH / 2 - bandH / 2;
       ctx.save();
       ctx.globalAlpha = clamp(t * 4, 0, 1);
       ctx.fillStyle = 'rgba(25, 8, 4, 0.78)';
-      ctx.fillRect(0, top, W, bandH);
+      ctx.fillRect(0, top, VW, bandH);
       ctx.fillStyle = '#ffb703';
-      ctx.fillRect(0, top, W, 3);
-      ctx.fillRect(0, top + bandH - 3, W, 3);
-      text(title, W / 2, top + 42, 40, 'center', '#fff', 800);
-      if (sub) text(sub, W / 2, top + 78, 16, 'center', '#ffd9b0', 600);
-      text('DESTROYED', W / 2, top + 108, 11, 'center', 'rgba(255,217,176,0.7)', 800);
-      const gap = Math.min(96, (W - 120) / kills.length), x0 = W / 2 - (kills.length - 1) * gap / 2;
+      ctx.fillRect(0, top, VW, 3);
+      ctx.fillRect(0, top + bandH - 3, VW, 3);
+      text(title, VW / 2, top + 42, 40, 'center', '#fff', 800);
+      if (sub) text(sub, VW / 2, top + 78, 16, 'center', '#ffd9b0', 600);
+      text('DESTROYED', VW / 2, top + 108, 11, 'center', 'rgba(255,217,176,0.7)', 800);
+      const gap = Math.min(96, (VW - 120) / kills.length), x0 = VW / 2 - (kills.length - 1) * gap / 2;
       kills.forEach(([k, n], i) => {
         // tanks pop in one after another
         const pop = clamp((t - 0.25 - i * 0.12) * 5, 0, 1);
@@ -3621,7 +3771,7 @@
         text(TYPES[k].name, x, y + 50, 11, 'center', TYPES[k].color, 700);
       });
       ctx.globalAlpha = clamp(t * 4, 0, 1);
-      if (role !== 'guest' && t > 0.9) text(touchMode ? 'Tap to continue' : 'Click to continue', W / 2, top + bandH - 14, 10, 'center', 'rgba(255,230,210,0.55)', 600);
+      if (role !== 'guest' && t > 0.9) text(touchMode ? 'Tap to continue' : 'Click to continue', VW / 2, top + bandH - 14, 10, 'center', 'rgba(255,230,210,0.55)', 600);
       ctx.restore();
     }
 
@@ -3701,7 +3851,7 @@
             <div class="vt-modes">
               <div><b>Co-op</b><p class="vt-small">Two tanks, one campaign, shared lives.</p>
                 <div class="vt-btns">${btn('coop-start', 'Co-op · Mission 1')}${ccp > 1 ? btn('coop-continue', `Co-op · Mission ${ccp}`) : ''}</div></div>
-              <div><b>Versus</b><p class="vt-small">One arena, best of three rounds.</p>
+              <div><b>Versus</b><p class="vt-small">Best of three rounds, a new arena each round.</p>
                 <div class="vt-btns">${btn('vs-start', 'Versus')}</div></div>
             </div>${controlsHtml()}
             <div class="vt-btns">${btn('back', 'Back')}</div>`;
@@ -3809,7 +3959,7 @@
           return `<h2>VENUS IS YOURS</h2><p class="vt-sub">All ${CAMPAIGN_LENGTH} missions cleared · Score <b>${fmt(score)}</b></p>${playerStatsHtml()}${killsHtml()}
             <div class="vt-btns">${guest ? waiting : btn('endless', 'Endless mode') + btn('finish', 'Finish & submit')}</div>`;
         case 'vsover': {
-          const w = Math.max(0, vs.wins.findIndex(x => x >= VS_TARGET));
+          const w = Math.max(0, vs.wins.findIndex(x => x >= vsTarget()));
           const def = TYPES[PLAYER_TYPES[w]];
           const buttons = guest ? waiting + btn('leave', 'Leave')
             : host ? btn('rematch', 'Rematch') + btn('lobby', 'Back to lobby')
@@ -3966,7 +4116,7 @@
       on(grip, 'pointermove', e => {
         if (!drag) return;
         // the frame is centred, so the corner moves half as far as the width changes
-        const dx = (e.clientX - drag.x) * 2, dy = (e.clientY - drag.y) * W / H;
+        const dx = (e.clientX - drag.x) * 2, dy = (e.clientY - drag.y) * VW / VH;
         setW(drag.w + (Math.abs(dx) > Math.abs(dy) ? dx : dy));
       });
       const end = () => {
@@ -3991,13 +4141,13 @@
     function fitResolution() {
       const shown = canvas.getBoundingClientRect().width;
       if (!shown) return;
-      const want = clamp(shown * (window.devicePixelRatio || 1) / W, 1, 2.5);
+      const want = clamp(shown * (window.devicePixelRatio || 1) / VW, 1, 2.5);
       if (Math.abs(want - dpr) / dpr < 0.12) return;
       dpr = want;
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
+      canvas.width = Math.round(VW * dpr);
+      canvas.height = Math.round(VH * dpr);
       for (const L of [ground, decals, walls]) {
-        const n = makeLayer(dpr);
+        const n = makeLayer(dpr * zoom, W, H);
         if (L === decals) n.x.drawImage(L.c, 0, 0, W, H);   // keep the scorch marks
         L.c = n.c;
         L.x = n.x;
@@ -4435,6 +4585,7 @@
       get role() { return role; },
       get lobby() { return lobby; },
       get myPid() { return myPid; },
+      get arena() { return [arenaName, COLS, ROWS]; },
       get activePids() { return activePids; },
       give(key, pid = 0) { if (players[pid]) givePowerup(players[pid], key); },
       spawnItem(key) { return spawnItem(key); },
@@ -4456,5 +4607,5 @@
     drawTank(ctx, size / 2 - 2, size / 2 - 2, -Math.PI / 2, -Math.PI / 2 - 0.5, TYPES[key], 1, 0, size / 48);
   }
 
-  window.VenusTanks = { create, drawIcon, TYPES, ENEMY_KEYS, MAPS, VS_MAPS };
+  window.VenusTanks = { create, drawIcon, TYPES, ENEMY_KEYS, MAPS, VS_MAPS, ARENAS };
 })();
