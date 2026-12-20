@@ -25,7 +25,13 @@
   const MUSIC_VOL = 0.45;              // music level relative to the effects
   const SNAP_RATE = 1 / 30;            // online snapshots per second (host -> guest)
   const INTERP_MS = 50;                // the guest shows the world this far behind the host, to absorb jitter
-  const PEERJS_URL = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+  // PeerJS ships next to tanks.js; the CDN copy is only a fallback (some networks block unpkg.com).
+  const SCRIPT_DIR = (() => {
+    try { return document.currentScript ? new URL('.', document.currentScript.src).href : ''; } catch (e) { return ''; }
+  })();
+  const PEERJS_URLS = [SCRIPT_DIR + 'peerjs.min.js', 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'];
+  const LOAD_TIMEOUT = 10;                 // seconds per attempt to load the networking library
+  const SERVER_TIMEOUT = 15;               // seconds to reach the PeerJS matchmaking server
   const PEER_PREFIX = 'venus-tanks-';
   const JOIN_TIMEOUT = 20;                 // seconds a guest waits for the direct connection
 
@@ -978,15 +984,32 @@
     load() {
       if (window.Peer) return Promise.resolve();
       if (!this._loading) {
-        this._loading = new Promise((resolve, reject) => {
+        const attempt = url => new Promise((resolve, reject) => {
           const s = document.createElement('script');
-          s.src = PEERJS_URL;
-          s.onload = resolve;
-          s.onerror = () => { this._loading = null; reject(new Error('Could not load the networking library.')); };
+          const timer = setTimeout(() => { s.remove(); reject(new Error('timeout')); }, LOAD_TIMEOUT * 1000);
+          s.src = url;
+          s.onload = () => { clearTimeout(timer); window.Peer ? resolve() : reject(new Error('empty')); };
+          s.onerror = () => { clearTimeout(timer); s.remove(); reject(new Error('error')); };
           document.head.appendChild(s);
         });
+        this._loading = PEERJS_URLS.reduce((p, url) => p.catch(() => attempt(url)), Promise.reject(new Error('start')))
+          .catch(() => {
+            this._loading = null;
+            throw new Error('Could not load the networking library (PeerJS). Check your internet connection, or try another network.');
+          });
       }
       return this._loading;
+    },
+    // Fails the attempt if the PeerJS matchmaking server does not answer in time.
+    // Without this the game would wait forever on networks that block it.
+    serverWatch(peer, fail) {
+      const timer = setTimeout(() => {
+        if (this.peer === peer && !peer.open) {
+          fail('Could not reach the matchmaking server (0.peerjs.com). Your network may block it ' +
+            '(some mobile, school or company networks do). Try another network, for example home Wi-Fi.');
+        }
+      }, SERVER_TIMEOUT * 1000);
+      peer.on('open', () => clearTimeout(timer));
     },
     status(s, info) { if (this.onStatus) this.onStatus(s, info); },
     makeCode() {
@@ -1020,6 +1043,7 @@
       const peer = new window.Peer(PEER_PREFIX + code, { debug: 0 });
       this.peer = peer;
       this.keepAlive(peer);
+      this.serverWatch(peer, msg => { this.close(); this.status('error', msg); });
       peer.on('open', () => { if (this.peer === peer && !this.conn) this.status('waiting', code); });
       peer.on('connection', c => {
         if (this.peer !== peer) return;
@@ -1059,6 +1083,7 @@
       };
       const blocked = 'Could not connect to the host. Your two networks seem to block direct connections ' +
         '(common on mobile data and some company or school networks). Try another network, for example both on home Wi-Fi.';
+      this.serverWatch(peer, fail);
       peer.on('open', () => {
         if (this.peer !== peer) return;
         // "reliable: false" in PeerJS only means unordered: messages still arrive, but a lost
