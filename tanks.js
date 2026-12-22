@@ -1157,6 +1157,7 @@
     let players = [];                       // players[pid] -> tank
     let mode = 'solo';                      // solo | coop | versus
     let role = 'local';                     // local | host | guest
+    let alone = false;                      // online co-op: the friend left and the host plays on alone
     let mission = 1, lives = 3, score = 0, state = 'menu', stateT = 0, time = 0;
     let spawns = [], killedSpawns = new Set(), levelId = 0, gridVer = 0, sentGridVer = -1;
     let shake = 0, lastGain = 0, attempts = 0, missionTime = 0;
@@ -1186,7 +1187,7 @@
     const padPrev = [{}, {}];
 
     const localPid = () => (role === 'guest' ? 1 : 0);
-    const local2P = () => role === 'local' && !demo && (mode === 'coop' || mode === 'versus');
+    const local2P = () => role === 'local' && !demo && !alone && (mode === 'coop' || mode === 'versus');
     const humans = () => players.filter(Boolean);
 
     // ---------------- grid helpers ----------------
@@ -1243,7 +1244,7 @@
     function loadMission(n) {
       mission = n;
       parseMap(n <= CAMPAIGN_LENGTH ? MAPS[n - 1] : generateMap(n));
-      if (mode === 'coop') addP2Spawn();
+      if (mode === 'coop' && !alone) addP2Spawn();
       killedSpawns = new Set();
       attempts = 0;
       newLevelVisuals(n);
@@ -1267,7 +1268,7 @@
       spawns.forEach((s, i) => {
         const x = (s.c + 0.5) * TILE, y = (s.r + 0.5) * TILE;
         if (s.pid !== undefined) {
-          if (s.pid === 1 && mode === 'solo') return;
+          if (s.pid === 1 && (mode === 'solo' || alone)) return;
           const t = makeTank(s.type, x, y, mode === 'versus' && s.pid === 1 ? 2 : 0);
           t.pid = s.pid;
           t.cool = 0;
@@ -2340,6 +2341,7 @@
 
     function toMenu() {
       mode = 'solo';
+      alone = false;
       ui.view = 'main';
       loadMission(1);
       setState('menu');
@@ -2665,12 +2667,29 @@
         resetInputs();
         setState('lobby');
       } else if (s === 'closed') {
-        leaveOnline(role === 'host' ? 'Your friend left the game.' : 'The host left the game.');
+        if (role === 'host' && mode === 'coop' && state !== 'lobby') playOnAlone();
+        else leaveOnline(role === 'host' ? 'Your friend left the game.' : 'The host left the game.');
       } else if (s === 'error') {
         ui.error = info;
         ui.net = 'error';
         updateOverlay();
       }
+    }
+
+    // The friend left a co-op run: the host keeps the run and can still save the score.
+    function playOnAlone() {
+      Net.close();
+      role = 'local';
+      alone = true;
+      ui.code = '';
+      ui.net = '';
+      ui.notice = 'Your friend left the game.';
+      const p2 = players[1];
+      if (p2) tanks = tanks.filter(t => t !== p2 && t.buddyOf !== p2.id);
+      players.length = Math.min(players.length, 1);
+      resetInputs();
+      pause();
+      updateOverlay();   // already paused, or on the final screen
     }
 
     function leaveOnline(notice) {
@@ -3468,6 +3487,7 @@
     function overlayHtml() {
       const guest = role === 'guest', host = role === 'host';
       const waiting = '<p class="vt-small">Waiting for the host…</p>';
+      const left = alone && ui.notice ? `<p class="vt-notice">${esc(ui.notice)}</p>` : '';
       switch (state) {
         case 'menu':
           return menuHtml();
@@ -3476,7 +3496,7 @@
           return `<h2>FRIEND CONNECTED</h2><p class="vt-sub">You are Player 1, your friend is Player 2. Pick a mode:</p>
             <div class="vt-btns">${btn('lobby-coop', 'Co-op · Mission 1')}${(save.coopCheckpoint || 1) > 1 ? btn('lobby-coop-continue', `Co-op · Mission ${save.coopCheckpoint}`) : ''}${btn('lobby-vs', 'Versus')}${btn('leave', 'Leave')}</div>`;
         case 'paused':
-          return `<h2>PAUSED</h2><div class="vt-btns">${btn('resume', 'Resume')}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
+          return `<h2>PAUSED</h2>${left}<div class="vt-btns">${btn('resume', alone ? 'Play on alone' : 'Resume')}${alone && score > 0 ? btn('finish', 'Finish & submit') : ''}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
         case 'over': {
           let submit = '';
           if (testMode) {
@@ -3487,13 +3507,14 @@
           }
           const buttons = guest ? waiting + btn('leave', 'Leave')
             : host ? btn('lobby', 'Back to lobby') + btn('leave', 'Leave')
+            : alone ? btn('menu', 'Menu')
             : btn('retry', `Retry · Mission ${checkpointFor(mode)}`) + btn('menu', 'Menu');
           return `<h2>${ui.finished ? 'RUN COMPLETE' : 'GAME OVER'}</h2>
-            <p class="vt-sub">Mission ${mission} · Score <b>${fmt(score)}</b></p>${killsHtml()}${submit}
+            <p class="vt-sub">Mission ${mission} · Score <b>${fmt(score)}</b></p>${left}${killsHtml()}${submit}
             ${ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : ''}<div class="vt-btns">${buttons}</div>`;
         }
         case 'win':
-          return `<h2>VENUS IS YOURS</h2><p class="vt-sub">All ${CAMPAIGN_LENGTH} missions cleared · Score <b>${fmt(score)}</b></p>${killsHtml()}
+          return `<h2>VENUS IS YOURS</h2><p class="vt-sub">All ${CAMPAIGN_LENGTH} missions cleared · Score <b>${fmt(score)}</b></p>${left}${killsHtml()}
             <div class="vt-btns">${guest ? waiting : btn('endless', 'Endless mode') + btn('finish', 'Finish & submit')}</div>`;
         case 'vsover': {
           const w = vs.wins[0] >= VS_TARGET ? 0 : 1;
@@ -3514,7 +3535,10 @@
       overlay.classList.toggle('vt-hidden', !html);
       canvas.classList.toggle('vt-playing', !html);
       const field = overlay.querySelector('input[data-field]');
-      if (field && !touchMode && (state === 'over' || ui.view === 'join')) field.focus();
+      if (field && !touchMode && (state === 'over' || ui.view === 'join')) {
+        field.focus();
+        field.setSelectionRange(field.value.length, field.value.length);   // keep typing where you were
+      }
       syncTouchUI();
     }
 
@@ -3748,10 +3772,10 @@
           break;
         case 'net-cancel': Net.close(); ui.net = ''; ui.code = ''; ui.error = ''; ui.view = 'online'; updateOverlay(); break;
         case 'leave': leaveOnline(''); break;
-        case 'resume': if (guest) Net.send({ t: 'cmd', c: 'resume' }); else setState(prevState); break;
-        case 'quit': if (guest) leaveOnline(''); else if (host) setState('lobby'); else toMenu(); break;
+        case 'resume': if (guest) Net.send({ t: 'cmd', c: 'resume' }); else resume(); break;
+        case 'quit': if (guest) leaveOnline(''); else if (host) setState('lobby'); else { ui.notice = ''; toMenu(); } break;
         case 'retry': startCampaign(mode, checkpointFor(mode)); break;
-        case 'menu': toMenu(); break;
+        case 'menu': ui.notice = ''; toMenu(); break;
         case 'lobby': setState('lobby'); break;
         case 'endless': loadMission(CAMPAIGN_LENGTH + 1); setState('intro'); break;
         case 'finish': ui.finished = true; setState('over'); break;
@@ -3792,7 +3816,11 @@
     }
     function togglePause() {
       if (role === 'guest') { Net.send({ t: 'cmd', c: state === 'paused' ? 'resume' : 'pause' }); return; }
-      if (state === 'paused') setState(prevState); else pause();
+      if (state === 'paused') resume(); else pause();
+    }
+    function resume() {
+      ui.notice = '';
+      setState(prevState);
     }
     const engaged = () => ['play', 'intro', 'dead', 'clear', 'roundEnd'].includes(state);
 

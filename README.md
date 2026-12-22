@@ -39,6 +39,8 @@ One player hosts and gets a 5-character code; the other joins with it. [PeerJS](
 
 The host runs the simulation. The guest sends its inputs 30 times per second and receives snapshots of the game state 30 times per second, which it interpolates.
 
+If the guest leaves a co-op run, the host stays in the game and can play on alone or finish and submit the score.
+
 Some strict networks (certain corporate or mobile networks) block direct connections. Fixing that would need a TURN relay server.
 
 ## Global leaderboard
