@@ -1885,13 +1885,14 @@
       return true;
     }
 
-    function givePowerup(t, key) {
+    // `after`: picked up once the round is decided: no buddy that could still shoot
+    function givePowerup(t, key, after) {
       const pu = POWERUPS[key];
       if (WEAPONS.includes(key)) { t.weapon = key; t.shots = pu.shots; }
       else if (key === 'shield') t.shield = true;
       else if (key === 'turbo') t.turboT = pu.time;
       else if (key === 'ammo') t.ammoT = pu.time;
-      else if (key === 'buddy') spawnBuddy(t);
+      else if (key === 'buddy' && !after) spawnBuddy(t);
       emit('u', t.x, t.y, POWERUP_KEYS.indexOf(key));
     }
 
@@ -1928,8 +1929,12 @@
     }
 
     function updateItem(dt) {
-      if (demo || state !== 'play' || mode === 'playground') return;
+      if (demo || mode === 'playground') return;
+      // after a cleared mission or a versus round the item still on the map can be picked up, but no new one comes
+      const after = state === 'clear' || state === 'roundEnd';
+      if (state !== 'play' && !after) return;
       if (!item) {
+        if (after) return;
         itemT -= dt;
         if (itemT <= 0 && !spawnItem()) itemT = 1;
         return;
@@ -1937,7 +1942,7 @@
       item.age += dt;
       for (const p of humans()) {
         if (!p.alive || hypot(p.x - item.x, p.y - item.y) > TANK_R + 16) continue;
-        givePowerup(p, item.key);
+        givePowerup(p, item.key, after);
         item = null;
         itemT = testMode ? 3 : ITEM_NEXT;
         return;
@@ -2154,7 +2159,7 @@
     }
 
     // ---------------- human players ----------------
-    function updatePlayerTank(t, inp, dt) {
+    function updatePlayerTank(t, inp, dt, armed = true) {
       const mx = (inp.right ? 1 : 0) - (inp.left ? 1 : 0) + inp.padX;
       const my = (inp.down ? 1 : 0) - (inp.up ? 1 : 0) + inp.padY;
       drive(t, mx, my, dt);
@@ -2164,8 +2169,8 @@
         if (inp.padAim !== null) t.turret += clamp(angDiff(inp.padAim, t.turret), -14 * dt, 14 * dt);
         t.turret += ((inp.turnR ? 1 : 0) - (inp.turnL ? 1 : 0)) * 3.4 * dt;
       }
-      if (inp.fire) { inp.fire = false; fire(t); }
-      if (inp.mine) { inp.mine = false; layMine(t); }
+      if (inp.fire) { inp.fire = false; if (armed) fire(t); }
+      if (inp.mine) { inp.mine = false; if (armed) layMine(t); }
     }
 
     function pressFire(pid) {
@@ -2373,7 +2378,9 @@
         if (t.shieldT > 0) t.shieldT -= dt;
         if (t.def.cloak) t.cloak = clamp(t.cloak + (t.reveal > 0 ? -dt * 6 : dt * 0.8), 0, 1);
         if (t.pid !== undefined && !demo) {
-          if (state === 'play') updatePlayerTank(t, inputs[t.pid], dt); else drive(t, 0, 0, dt);
+          // after a cleared mission or a versus round you can still drive around (but not shoot)
+          if (state === 'play' || state === 'clear' || state === 'roundEnd') updatePlayerTank(t, inputs[t.pid], dt, state === 'play');
+          else drive(t, 0, 0, dt);
         } else if (t.dummy) {
           drive(t, 0, 0, dt);
         } else {
