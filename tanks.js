@@ -111,7 +111,7 @@
       name: 'Stalker', desc: 'Fast, keeps its distance, five shells and mines.',
       color: '#9b5de5', dark: '#5e2fa0', speed: 120, bodyTurn: 6, turretTurn: 3.5,
       bullets: 5, bounces: 1, bulletSpeed: 250, fireCd: 0.45, mines: 2, mineChance: 0.25, mineCd: 4,
-      behave: 'kite', prefer: 260, bank: 1, predict: 0.6, dodge: 0.75, think: 1.4, jitter: 0.04,
+      behave: 'kite', prefer: 260, bank: 1, predict: 0.6, dodge: 0.75, overlook: 0.2, think: 1.4, jitter: 0.04,
     },
     h: {
       name: 'Phantom', desc: 'Cloaks itself. Watch for tread marks and muzzle flashes.',
@@ -170,7 +170,8 @@
   const ITEM_FIRST = 6, ITEM_NEXT = 12;    // seconds until the first item / the next one after a pickup
   const AMMO_BONUS = 3, TURBO_FACTOR = 1.6;
   // shell kinds, also used in network snapshots
-  const HOMING_RANGE = 230;            // px: homing rockets only feel enemies this close
+  const HOMING_RANGE = 265;            // px: homing rockets only feel enemies this close
+  const HOMING_CONE = 1.05, HOMING_KEEP = 1.6;   // rad off course: to lock on / to stay locked
   const SHELL = { normal: 0, rocket: 1, bounce: 2, homing: 3, drill: 4 };
 
   // ------------------------------------------------------------------
@@ -1760,24 +1761,27 @@
       rocketTrail(b, dt);
     }
 
-    // Homing rockets fly straight until an enemy comes within HOMING_RANGE and in sight. They lock
-    // on to it and keep it while it stays in range; the turn rate builds up slowly, so they fly one
-    // calm arc instead of weaving between targets. Out of range or out of sight, they fly straight on.
+    // Homing rockets fly dead straight until an enemy is within HOMING_RANGE, in sight and roughly
+    // ahead. They prefer the one closest to their course, not just the nearest, and keep it until it
+    // is out of range, out of sight or passed. The turn rate builds up slowly for one calm arc.
     function steerHoming(b, dt) {
-      const near = o => o && o.alive && hypot(o.x - b.x, o.y - b.y) < HOMING_RANGE && clearLine(b.x, b.y, o.x, o.y);
-      if (!near(b.target)) {
-        let bd = Infinity;
+      const cur = Math.atan2(b.vy, b.vx);
+      const off = o => Math.abs(angDiff(Math.atan2(o.y - b.y, o.x - b.x), cur));
+      const near = (o, cone) => o && o.alive && hypot(o.x - b.x, o.y - b.y) < HOMING_RANGE && off(o) < cone && clearLine(b.x, b.y, o.x, o.y);
+      if (!near(b.target, HOMING_KEEP)) {
+        let best = Infinity;
         b.target = null;
+        b.turn = 0;
         for (const o of tanks) {
-          if (o.team === b.team || !near(o)) continue;
-          const d = hypot(o.x - b.x, o.y - b.y);
-          if (d < bd) { bd = d; b.target = o; }
+          if (o.team === b.team || !near(o, HOMING_CONE)) continue;
+          const sc = hypot(o.x - b.x, o.y - b.y) * (1 + 2 * off(o));
+          if (sc < best) { best = sc; b.target = o; }
         }
       }
-      const cur = Math.atan2(b.vy, b.vx), tg = b.target;
-      let want = 0;   // nothing in range: ease back to flying straight
-      if (tg) want = clamp(angDiff(Math.atan2(tg.y - b.y, tg.x - b.x), cur) * 4, -1.8, 1.8);
-      b.turn = (b.turn || 0) + (want - (b.turn || 0)) * Math.min(1, 3 * dt);
+      const tg = b.target;
+      if (!tg) return;
+      const want = clamp(angDiff(Math.atan2(tg.y - b.y, tg.x - b.x), cur) * 4, -2.2, 2.2);
+      b.turn += (want - b.turn) * Math.min(1, 3.5 * dt);
       const na = cur + b.turn * dt;
       b.vx = Math.cos(na) * b.speed;
       b.vy = Math.sin(na) * b.speed;
@@ -2032,6 +2036,8 @@
         const vv = b.vx * b.vx + b.vy * b.vy;
         const tt = (rx * b.vx + ry * b.vy) / vv;
         if (tt < 0 || tt > horizon) continue;
+        // some tanks miss a shell now and then; decided once per shell
+        if (t.def.overlook && (b.luck = b.luck || Math.random()) < t.def.overlook) continue;
         const px = b.x + b.vx * tt - t.x, py = b.y + b.vy * tt - t.y, cd = hypot(px, py);
         if (cd > TANK_R + 18) continue;
         let nx = -px, ny = -py;
