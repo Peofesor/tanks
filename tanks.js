@@ -874,7 +874,7 @@
   // ------------------------------------------------------------------
   // Save data
   // ------------------------------------------------------------------
-  const DEFAULT_SAVE = { best: 0, checkpoint: 1, coopCheckpoint: 1, muted: false, volume: 0.8, name: '' };
+  const DEFAULT_SAVE = { best: 0, muted: false, volume: 0.8, name: '' };
   function loadSave() {
     try {
       return Object.assign({}, DEFAULT_SAVE, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}'));
@@ -2355,8 +2355,6 @@
       setState('menu');
     }
 
-    const checkpointFor = m => (m === 'coop' ? save.coopCheckpoint : save.checkpoint) || 1;
-
     function update(dt) {
       if (state === 'menu' || state === 'paused' || state === 'over' || state === 'win' || state === 'vsover' || state === 'lobby') return;
       time += dt;
@@ -2442,10 +2440,6 @@
         if (demo) { loadMission(1 + Math.floor(Math.random() * 14)); setState('intro'); return; }
         const next = mission + 1;
         if (mode === 'solo') save.best = Math.max(save.best, mission);
-        if (next % 5 === 1 && next <= CAMPAIGN_LENGTH) {
-          if (mode === 'coop') save.coopCheckpoint = Math.max(save.coopCheckpoint || 1, next);
-          else save.checkpoint = Math.max(save.checkpoint || 1, next);
-        }
         persist();
         saveCarry();
         if (mission === CAMPAIGN_LENGTH) { setState('win'); return; }
@@ -3443,7 +3437,6 @@
     }
 
     function menuHtml() {
-      const cp = save.checkpoint || 1, ccp = save.coopCheckpoint || 1;
       const notice = ui.notice ? `<p class="vt-notice">${esc(ui.notice)}</p>` : '';
       const err = ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : '';
       switch (ui.view) {
@@ -3451,7 +3444,7 @@
           return `<h2>LOCAL</h2><p class="vt-sub">Two players, one keyboard.</p>
             <div class="vt-modes">
               <div><b>Co-op</b><p class="vt-small">Two tanks, one campaign, shared lives.</p>
-                <div class="vt-btns">${btn('coop-start', 'Co-op · Mission 1')}${ccp > 1 ? btn('coop-continue', `Co-op · Mission ${ccp}`) : ''}</div></div>
+                <div class="vt-btns">${btn('coop-start', 'Co-op')}</div></div>
               <div><b>Versus</b><p class="vt-small">One arena, best of three rounds.</p>
                 <div class="vt-btns">${btn('vs-start', 'Versus')}</div></div>
             </div>${controlsHtml()}
@@ -3478,7 +3471,7 @@
           if (touchMode) {
             return `<h2>VENUS TANKS</h2>${notice}
               <div class="vt-btns vt-grid">
-                ${btn('solo', 'Solo')}${cp > 1 ? btn('solo-continue', `Solo · Mission ${cp}`) : ''}
+                ${btn('solo', 'Solo')}
                 ${btn('view-online', 'Online')}${btn('playground', 'Playground')}
                 ${btn('view-board', 'Leaderboard')}${fsButton()}
               </div>
@@ -3486,7 +3479,7 @@
           }
           return `<h2>VENUS TANKS</h2><p class="vt-sub">Ricochet tank battles on the surface of Venus</p>${notice}
             <div class="vt-btns vt-grid">
-              ${btn('solo', 'Solo')}${cp > 1 ? btn('solo-continue', `Solo · Mission ${cp}`) : ''}
+              ${btn('solo', 'Solo')}
               ${btn('view-local', 'Local')}${btn('view-online', 'Online')}
               ${btn('playground', 'Playground')}${btn('view-board', 'Leaderboard')}
             </div>
@@ -3504,7 +3497,7 @@
         case 'lobby':
           if (guest) return `<h2>CONNECTED</h2><p class="vt-sub">Waiting for the host to pick a mode…</p><div class="vt-btns">${btn('leave', 'Leave')}</div>`;
           return `<h2>FRIEND CONNECTED</h2><p class="vt-sub">You are Player 1, your friend is Player 2. Pick a mode:</p>
-            <div class="vt-btns">${btn('lobby-coop', 'Co-op · Mission 1')}${(save.coopCheckpoint || 1) > 1 ? btn('lobby-coop-continue', `Co-op · Mission ${save.coopCheckpoint}`) : ''}${btn('lobby-vs', 'Versus')}${btn('leave', 'Leave')}</div>`;
+            <div class="vt-btns">${btn('lobby-coop', 'Co-op')}${btn('lobby-vs', 'Versus')}${btn('leave', 'Leave')}</div>`;
         case 'paused':
           return `<h2>PAUSED</h2>${left}<div class="vt-btns">${btn('resume', alone ? 'Play on alone' : 'Resume')}${alone && score > 0 ? btn('finish', 'Finish & submit') : ''}${btn('quit', guest ? 'Leave game' : host ? 'Back to lobby' : 'Quit to menu')}${touchMode ? fsButton() : ''}</div>`;
         case 'over': {
@@ -3518,7 +3511,7 @@
           const buttons = guest ? waiting + btn('leave', 'Leave')
             : host ? btn('lobby', 'Back to lobby') + btn('leave', 'Leave')
             : alone ? btn('menu', 'Menu')
-            : btn('retry', `Retry · Mission ${checkpointFor(mode)}`) + btn('menu', 'Menu');
+            : btn('retry', 'Play again') + btn('menu', 'Menu');
           return `<h2>${ui.finished ? 'RUN COMPLETE' : 'GAME OVER'}</h2>
             <p class="vt-sub">Mission ${mission} · Score <b>${fmt(score)}</b></p>${left}${killsHtml()}${submit}
             ${ui.error ? `<p class="vt-error">${esc(ui.error)}</p>` : ''}<div class="vt-btns">${buttons}</div>`;
@@ -3824,15 +3817,13 @@
       unlockAudio();
       const guest = role === 'guest', host = role === 'host';
       switch (a) {
-        case 'solo': save.checkpoint = 1; persist(); startCampaign('solo', 1); break;
-        case 'solo-continue': startCampaign('solo', save.checkpoint || 1); break;
+        case 'solo': startCampaign('solo', 1); break;
         case 'view-local': case 'view-online': case 'view-board':
           ui.view = a.slice(5); ui.notice = ''; ui.error = '';
           if (ui.view === 'board') loadBoard(ui.boardMode); else updateOverlay();
           break;
         case 'back': ui.view = 'main'; ui.error = ''; updateOverlay(); break;
         case 'coop-start': case 'lobby-coop': startCampaign('coop', 1); break;
-        case 'coop-continue': case 'lobby-coop-continue': startCampaign('coop', save.coopCheckpoint || 1); break;
         case 'vs-start': case 'lobby-vs': case 'rematch': startVersus(); break;
         case 'playground': startPlayground(); break;
         case 'host':
@@ -3851,7 +3842,7 @@
         case 'leave': leaveOnline(''); break;
         case 'resume': if (guest) Net.send({ t: 'cmd', c: 'resume' }); else resume(); break;
         case 'quit': if (guest) leaveOnline(''); else if (host) setState('lobby'); else { ui.notice = ''; toMenu(); } break;
-        case 'retry': startCampaign(mode, checkpointFor(mode)); break;
+        case 'retry': startCampaign(mode, 1); break;
         case 'menu': ui.notice = ''; toMenu(); break;
         case 'lobby': setState('lobby'); break;
         case 'endless': loadMission(CAMPAIGN_LENGTH + 1); setState('intro'); break;

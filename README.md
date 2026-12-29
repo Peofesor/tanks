@@ -8,7 +8,7 @@ Open `index.html` in a browser, or serve the folder with any static web server.
 
 ## Modes
 
-- **Solo**: 20 campaign missions, then an endless mode with random arenas
+- **Solo**: 20 campaign missions, then an endless mode with random arenas. Every run starts at mission 1
 - **Local co-op**: two players on one PC play the campaign with shared lives
 - **Local versus**: 1v1 in mirrored arenas, first to 5 round wins
 - **Online**: co-op or versus with a friend over WebRTC (see below)
