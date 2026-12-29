@@ -1128,7 +1128,8 @@
     const overlay = opts.overlay || null;
     const board = makeBoard(opts.leaderboard);
     const ctx = canvas.getContext('2d');
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // pixels per game unit: follows how large the canvas is shown (see fitResolution)
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = W * dpr;
     canvas.height = H * dpr;
 
@@ -1303,7 +1304,9 @@
     }
 
     // ---------------- static layers ----------------
+    let groundSeed = 1;
     function renderGround(seed) {
+      groundSeed = seed;
       const g = ground.x, rnd = seeded(seed * 7919 + 17);
       const grad = g.createLinearGradient(0, 0, W, H);
       grad.addColorStop(0, '#c9773f');
@@ -3657,6 +3660,73 @@
       resetSticks();
     }
 
+    // ---------------- view size ----------------
+    // The game page puts the view in a frame with a grip at its corner: drag to resize,
+    // double-click to go back to the default size. The chosen width is remembered.
+    let sizeObs = null, frameEl = null;
+    function buildSizer() {
+      if (demo || !wrap || !wrap.classList.contains('vt-wrap')) return;
+      frameEl = document.createElement('div');
+      frameEl.className = 'vt-frame';
+      wrap.parentNode.insertBefore(frameEl, wrap);
+      frameEl.appendChild(wrap);
+      const grip = document.createElement('div');
+      grip.className = 'vt-grip';
+      grip.title = 'Drag to resize · double-click to reset';
+      frameEl.appendChild(grip);
+      const maxW = () => document.documentElement.clientWidth - 40;
+      const setW = w => { frameEl.style.width = w ? Math.round(clamp(w, 420, maxW())) + 'px' : ''; };
+      if (save.viewW) setW(save.viewW);
+      let drag = null;
+      on(grip, 'pointerdown', e => {
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        drag = { x: e.clientX, y: e.clientY, w: frameEl.getBoundingClientRect().width };
+        frameEl.classList.add('vt-resizing');
+      });
+      on(grip, 'pointermove', e => {
+        if (!drag) return;
+        // the frame is centred, so the corner moves half as far as the width changes
+        const dx = (e.clientX - drag.x) * 2, dy = (e.clientY - drag.y) * W / H;
+        setW(drag.w + (Math.abs(dx) > Math.abs(dy) ? dx : dy));
+      });
+      const end = () => {
+        if (!drag) return;
+        drag = null;
+        frameEl.classList.remove('vt-resizing');
+        save.viewW = Math.round(frameEl.getBoundingClientRect().width);
+        persist();
+      };
+      on(grip, 'pointerup', end);
+      on(grip, 'pointercancel', end);
+      on(grip, 'dblclick', () => { setW(0); delete save.viewW; persist(); });
+      on(window, 'resize', () => { if (save.viewW) setW(save.viewW); });
+      if (window.ResizeObserver) {
+        sizeObs = new ResizeObserver(() => fitResolution());
+        sizeObs.observe(canvas);
+      }
+      fitResolution();
+    }
+
+    // Sharp at any size: the canvas gets as many pixels as it covers on screen (capped).
+    function fitResolution() {
+      const shown = canvas.getBoundingClientRect().width;
+      if (!shown) return;
+      const want = clamp(shown * (window.devicePixelRatio || 1) / W, 1, 2.5);
+      if (Math.abs(want - dpr) / dpr < 0.12) return;
+      dpr = want;
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      for (const L of [ground, decals, walls]) {
+        const n = makeLayer(dpr);
+        if (L === decals) n.x.drawImage(L.c, 0, 0, W, H);   // keep the scorch marks
+        L.c = n.c;
+        L.x = n.x;
+      }
+      renderGround(groundSeed);
+      wallsDirty = true;
+    }
+
     let volUI = null, lastPointer = 'mouse';
     function buildVolumeUI() {
       if (demo || !wrap || volUI) return;
@@ -3994,6 +4064,7 @@
     }
 
     buildVolumeUI();
+    buildSizer();
     if (demo) {
       loadMission(1 + Math.floor(Math.random() * 14));
       setState('intro');
@@ -4010,6 +4081,7 @@
         for (const [t, type, fn, o] of listeners) t.removeEventListener(type, fn, o);
         if (!demo) { Net.close(); Sfx.musicOff(true); }
         if (volUI) volUI.remove();
+        if (sizeObs) sizeObs.disconnect();
       },
       // debugging / testing helpers
       get state() { return state; },

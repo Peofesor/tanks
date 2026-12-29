@@ -31,8 +31,8 @@ body {
 /*----- Venus Tanks -----*/
 
 .vt-section {
-    width: 92%;
-    max-width: 1000px;
+    width: 96%;
+    max-width: none;
     margin: 0 auto 80px;
     text-align: center;
 }
@@ -47,6 +47,49 @@ body {
     overflow: hidden;
     box-shadow: 0 0 30px rgba(0, 0, 0, 0.45);
     background: #2a120a;
+}
+
+/* the game page: the view fills most of the screen height, the corner grip resizes it */
+.vt-frame {
+    position: relative;
+    width: min(100%, calc((100vh - 90px) * 1.5), 1600px);
+    max-width: 100%;
+    margin: 0 auto;
+}
+
+.vt-frame .vt-wrap {
+    max-width: none;
+}
+
+.vt-grip {
+    position: absolute;
+    right: -16px;
+    bottom: -16px;
+    width: 22px;
+    height: 22px;
+    cursor: nwse-resize;
+    touch-action: none;
+    opacity: 0.55;
+    transition: opacity 0.15s;
+    background:
+        linear-gradient(135deg, transparent 45%, #ffb703 45%, #ffb703 53%, transparent 53%),
+        linear-gradient(135deg, transparent 66%, #ffb703 66%, #ffb703 74%, transparent 74%),
+        linear-gradient(135deg, transparent 87%, #ffb703 87%, #ffb703 95%, transparent 95%);
+}
+
+.vt-grip:hover,
+.vt-resizing .vt-grip {
+    opacity: 1;
+}
+
+.vt-resizing {
+    user-select: none;
+}
+
+@media (hover: none) {
+    .vt-grip {
+        display: none;
+    }
 }
 
 .vt-wrap canvas {
@@ -183,7 +226,8 @@ body {
 }
 
 .vt-intel {
-    margin: 50px 0 40px;
+    max-width: 1000px;
+    margin: 50px auto 40px;
     color: #fff;
 }
 
